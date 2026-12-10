@@ -1,6 +1,9 @@
 #include "AudioEngine.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstring>
+#include <fstream>
 #include <android/log.h>
 
 #define LOG_TAG "DDM_AudioEngine"
@@ -9,13 +12,96 @@
 
 namespace ddm {
 
+namespace {
+void writeLe16(std::ofstream& out, uint16_t v) {
+    char b[2] = {
+        static_cast<char>(v & 0xFF),
+        static_cast<char>((v >> 8) & 0xFF)
+    };
+    out.write(b, 2);
+}
+
+void writeLe32(std::ofstream& out, uint32_t v) {
+    char b[4] = {
+        static_cast<char>(v & 0xFF),
+        static_cast<char>((v >> 8) & 0xFF),
+        static_cast<char>((v >> 16) & 0xFF),
+        static_cast<char>((v >> 24) & 0xFF)
+    };
+    out.write(b, 4);
+}
+
+void writeWavHeader(std::ofstream& out, uint32_t sampleRate, uint16_t channels, uint32_t dataBytes) {
+    const uint16_t bitsPerSample = 16;
+    const uint16_t blockAlign = channels * (bitsPerSample / 8);
+    const uint32_t byteRate = sampleRate * blockAlign;
+    const uint32_t riffSize = 36u + dataBytes;
+
+    out.seekp(0, std::ios::beg);
+    out.write("RIFF", 4);
+    writeLe32(out, riffSize);
+    out.write("WAVE", 4);
+    out.write("fmt ", 4);
+    writeLe32(out, 16u);
+    writeLe16(out, 1u); // PCM
+    writeLe16(out, channels);
+    writeLe32(out, sampleRate);
+    writeLe32(out, byteRate);
+    writeLe16(out, blockAlign);
+    writeLe16(out, bitsPerSample);
+    out.write("data", 4);
+    writeLe32(out, dataBytes);
+}
+} // namespace
+
 AudioEngine::AudioEngine() {
-    // Pre-allocate scratch buffer outside audio callback (zero allocation in RT thread)
     mInputScratch.resize(kMaxBufferFrames * 2, 0.0f);
+    mRecRingBuffer.resize(kRecRingFloats, 0.0f);
 }
 
 AudioEngine::~AudioEngine() {
+    stopRecording();
     stop();
+}
+
+void AudioEngine::prepareSmartVocalDsp(float sampleRate) {
+    mGateEnv = 0.0f;
+    mGateGain = 1.0f;
+    mLevelerEnv = 0.0f;
+    mLevelerGain = 1.0f;
+    mDeEsserEnv = 0.0f;
+    mLimiterEnv = 0.0f;
+    mLastShineAmount = -1.0f;
+
+    // De-esser sibilance sidechain detector centered around 6.8 kHz
+    mDeEsserDetectL.reset();
+    mDeEsserDetectR.reset();
+    mDeEsserDetectL.setBandPass(sampleRate, 6800.0f, 2.0f);
+    mDeEsserDetectR.setBandPass(sampleRate, 6800.0f, 2.0f);
+
+    // Vocal Shine high-shelf around 4.8 kHz
+    mShineFilterL.reset();
+    mShineFilterR.reset();
+    const float shine = mVocalShine.load(std::memory_order_relaxed);
+    mShineFilterL.setHighShelf(sampleRate, 4800.0f, shine * 5.5f);
+    mShineFilterR.setHighShelf(sampleRate, 4800.0f, shine * 5.5f);
+    mLastShineAmount = shine;
+
+    // Anti-Seeti (Anti-Feedback) narrow surgical notches at common PA squeal frequencies
+    mAntiSeetiNotch1L.reset();
+    mAntiSeetiNotch1R.reset();
+    mAntiSeetiNotch1L.setNotch(sampleRate, 2650.0f, 8.0f);
+    mAntiSeetiNotch1R.setNotch(sampleRate, 2650.0f, 8.0f);
+
+    mAntiSeetiNotch2L.reset();
+    mAntiSeetiNotch2R.reset();
+    mAntiSeetiNotch2L.setNotch(sampleRate, 4150.0f, 8.5f);
+    mAntiSeetiNotch2R.setNotch(sampleRate, 4150.0f, 8.5f);
+
+    mAntiSeetiNotch3L.reset();
+    mAntiSeetiNotch3R.reset();
+    mAntiSeetiNotch3L.setNotch(sampleRate, 6300.0f, 9.0f);
+    mAntiSeetiNotch3R.setNotch(sampleRate, 6300.0f, 9.0f);
 }
 
 bool AudioEngine::start(int32_t requestedSampleRate, int32_t inputDeviceId, int32_t outputDeviceId) {
@@ -37,24 +123,38 @@ bool AudioEngine::start(int32_t requestedSampleRate, int32_t inputDeviceId, int3
 }
 
 bool AudioEngine::openStreamsLocked() {
-    // 1. Open Low-Latency Output Stream
-    oboe::AudioStreamBuilder outBuilder;
-    outBuilder.setDirection(oboe::Direction::Output)
-        ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
-        ->setSharingMode(oboe::SharingMode::Exclusive)
-        ->setFormat(oboe::AudioFormat::Float)
-        ->setChannelCount(oboe::ChannelCount::Stereo)
-        ->setDataCallback(this)
-        ->setErrorCallback(this);
+    // Ultra-Low-Latency Output Stream with automatic Exclusive -> Shared fallback
+    auto tryOpenOutput = [&](oboe::PerformanceMode perfMode, oboe::SharingMode shareMode, int32_t deviceId) -> oboe::Result {
+        oboe::AudioStreamBuilder outBuilder;
+        outBuilder.setDirection(oboe::Direction::Output)
+            ->setPerformanceMode(perfMode)
+            ->setSharingMode(shareMode)
+            ->setFormat(oboe::AudioFormat::Float)
+            ->setChannelCount(oboe::ChannelCount::Stereo)
+            ->setUsage(oboe::Usage::Media)
+            ->setContentType(oboe::ContentType::Music)
+            ->setDataCallback(this)
+            ->setErrorCallback(this);
 
-    if (mRequestedSampleRate == 44100 || mRequestedSampleRate == 48000) {
-        outBuilder.setSampleRate(mRequestedSampleRate);
-    }
-    if (mOutputDeviceId != oboe::kUnspecified) {
-        outBuilder.setDeviceId(mOutputDeviceId);
-    }
+        if (mRequestedSampleRate == 44100 || mRequestedSampleRate == 48000) {
+            outBuilder.setSampleRate(mRequestedSampleRate);
+        }
+        if (deviceId != oboe::kUnspecified) {
+            outBuilder.setDeviceId(deviceId);
+        }
+        return outBuilder.openStream(mOutputStream);
+    };
 
-    oboe::Result outResult = outBuilder.openStream(mOutputStream);
+    oboe::Result outResult = tryOpenOutput(oboe::PerformanceMode::LowLatency, oboe::SharingMode::Exclusive, mOutputDeviceId);
+    if (outResult != oboe::Result::OK) {
+        outResult = tryOpenOutput(oboe::PerformanceMode::LowLatency, oboe::SharingMode::Shared, mOutputDeviceId);
+    }
+    if (outResult != oboe::Result::OK && mOutputDeviceId != oboe::kUnspecified) {
+        outResult = tryOpenOutput(oboe::PerformanceMode::LowLatency, oboe::SharingMode::Shared, oboe::kUnspecified);
+    }
+    if (outResult != oboe::Result::OK) {
+        outResult = tryOpenOutput(oboe::PerformanceMode::None, oboe::SharingMode::Shared, oboe::kUnspecified);
+    }
     if (outResult != oboe::Result::OK || !mOutputStream) {
         LOGE("Output stream open failed: %s", oboe::convertToText(outResult));
         return false;
@@ -64,13 +164,15 @@ bool AudioEngine::openStreamsLocked() {
     int32_t burstFrames = mOutputStream->getFramesPerBurst();
     mOutputChannelCount = mOutputStream->getChannelCount();
 
-    // Tune buffer size to 2 bursts for minimum stable latency
-    mOutputStream->setBufferSizeInFrames(burstFrames * 2);
+    // Minimum glitch-free hardware burst size for instant live voice response
+    if (burstFrames > 0) {
+        const int32_t targetBuffer = (burstFrames >= 192) ? burstFrames : (burstFrames * 2);
+        mOutputStream->setBufferSizeInFrames(targetBuffer);
+    }
 
     mSampleRate.store(actualRate, std::memory_order_relaxed);
     mFramesPerBurst.store(burstFrames, std::memory_order_relaxed);
 
-    // Prepare click-free smoothers and full DSP chain at actual hardware sample rate
     const float sampleRateFloat = static_cast<float>(actualRate);
     mInputGainSmoother.prepare(sampleRateFloat, 15.0f);
     mInputGainSmoother.reset(mTargetInputGain.load(std::memory_order_relaxed));
@@ -78,32 +180,57 @@ bool AudioEngine::openStreamsLocked() {
     mOutputGainSmoother.prepare(sampleRateFloat, 15.0f);
     mOutputGainSmoother.reset(mTargetOutputGain.load(std::memory_order_relaxed));
 
+    prepareSmartVocalDsp(sampleRateFloat);
     mVocalChain.prepare(sampleRateFloat);
     mDualDelay.prepare(sampleRateFloat);
     mReverb.prepare(sampleRateFloat);
 
-    // 2. Open Matching Low-Latency Input Stream
-    oboe::AudioStreamBuilder inBuilder;
-    inBuilder.setDirection(oboe::Direction::Input)
-        ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
-        ->setSharingMode(oboe::SharingMode::Exclusive)
-        ->setFormat(oboe::AudioFormat::Float)
-        ->setChannelCount(oboe::ChannelCount::Mono)
-        ->setSampleRate(actualRate)
-        ->setInputPreset(oboe::InputPreset::Unprocessed);
+    // Ultra-Low-Latency Input Stream with automatic VoicePerformance -> VoiceRecognition -> Generic fallback
+    auto tryOpenInput = [&](oboe::PerformanceMode perfMode, oboe::SharingMode shareMode, oboe::InputPreset preset, int32_t deviceId) -> oboe::Result {
+        oboe::AudioStreamBuilder inBuilder;
+        inBuilder.setDirection(oboe::Direction::Input)
+            ->setPerformanceMode(perfMode)
+            ->setSharingMode(shareMode)
+            ->setFormat(oboe::AudioFormat::Float)
+            ->setChannelCount(oboe::ChannelCount::Mono)
+            ->setSampleRate(actualRate)
+            ->setSampleRateConversionQuality(oboe::SampleRateConversionQuality::Medium)
+            ->setInputPreset(preset);
 
-    if (mInputDeviceId != oboe::kUnspecified) {
-        inBuilder.setDeviceId(mInputDeviceId);
+        if (deviceId != oboe::kUnspecified) {
+            inBuilder.setDeviceId(deviceId);
+        }
+        return inBuilder.openStream(mInputStream);
+    };
+
+    oboe::Result inResult = tryOpenInput(oboe::PerformanceMode::LowLatency, oboe::SharingMode::Exclusive, oboe::InputPreset::VoicePerformance, mInputDeviceId);
+    if (inResult != oboe::Result::OK) {
+        inResult = tryOpenInput(oboe::PerformanceMode::LowLatency, oboe::SharingMode::Shared, oboe::InputPreset::VoicePerformance, mInputDeviceId);
+    }
+    if (inResult != oboe::Result::OK) {
+        inResult = tryOpenInput(oboe::PerformanceMode::LowLatency, oboe::SharingMode::Shared, oboe::InputPreset::VoiceRecognition, mInputDeviceId);
+    }
+    if (inResult != oboe::Result::OK) {
+        inResult = tryOpenInput(oboe::PerformanceMode::LowLatency, oboe::SharingMode::Shared, oboe::InputPreset::Generic, mInputDeviceId);
+    }
+    if (inResult != oboe::Result::OK && mInputDeviceId != oboe::kUnspecified) {
+        inResult = tryOpenInput(oboe::PerformanceMode::LowLatency, oboe::SharingMode::Shared, oboe::InputPreset::Generic, oboe::kUnspecified);
+    }
+    if (inResult != oboe::Result::OK) {
+        inResult = tryOpenInput(oboe::PerformanceMode::None, oboe::SharingMode::Shared, oboe::InputPreset::Generic, oboe::kUnspecified);
     }
 
-    oboe::Result inResult = inBuilder.openStream(mInputStream);
     if (inResult != oboe::Result::OK || !mInputStream) {
         LOGE("Input stream open failed: %s", oboe::convertToText(inResult));
         closeStreamsLocked();
         return false;
     }
 
-    mInputChannelCount = mInputStream->getChannelCount();
+    mInputChannelCount = std::max(1, mInputStream->getChannelCount());
+    mInputScratch.assign(kMaxBufferFrames * std::max(2, mInputChannelCount), 0.0f);
+
+    // Flag immediate input buffer auto-drain on first callback to kill startup latency drift
+    mDrainInputPending.store(true, std::memory_order_relaxed);
 
     oboe::Result startIn = mInputStream->requestStart();
     oboe::Result startOut = mOutputStream->requestStart();
@@ -116,7 +243,7 @@ bool AudioEngine::openStreamsLocked() {
     }
 
     mIsRunning.store(true, std::memory_order_relaxed);
-    LOGI("DDM DD-8 Engine Started | Rate=%d Hz | Burst=%d | InCh=%d | OutCh=%d",
+    LOGI("DDM Pro Engine Started | Rate=%d Hz | Burst=%d | InCh=%d | OutCh=%d",
          actualRate, burstFrames, mInputChannelCount, mOutputChannelCount);
     return true;
 }
@@ -142,6 +269,7 @@ void AudioEngine::closeStreamsLocked() {
 }
 
 void AudioEngine::stop() {
+    stopRecording();
     std::lock_guard<std::mutex> lock(mEngineMutex);
     mShouldRun.store(false, std::memory_order_relaxed);
     closeStreamsLocked();
@@ -166,6 +294,31 @@ void AudioEngine::setOutputGain(float gain) {
 
 void AudioEngine::setBypass(bool bypass) {
     mBypass.store(bypass, std::memory_order_relaxed);
+}
+
+// Smart Vocal Polish Controls
+void AudioEngine::setSoftVoiceBoost(float amount) {
+    mSoftVoiceBoost.store(std::clamp(amount, 0.0f, 1.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setNoiseGateEnabled(bool enabled) {
+    mNoiseGateEnabled.store(enabled, std::memory_order_relaxed);
+}
+
+void AudioEngine::setNoiseGateThreshold(float db) {
+    mNoiseGateThreshDb.store(std::clamp(db, -60.0f, -15.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setDeEsserAmount(float amount) {
+    mDeEsserAmount.store(std::clamp(amount, 0.0f, 1.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setAntiFeedbackEnabled(bool enabled) {
+    mAntiFeedbackEnabled.store(enabled, std::memory_order_relaxed);
+}
+
+void AudioEngine::setVocalShine(float amount) {
+    mVocalShine.store(std::clamp(amount, 0.0f, 1.0f), std::memory_order_relaxed);
 }
 
 // 3-Band Vocal EQ Controls
@@ -214,13 +367,17 @@ void AudioEngine::setCompMakeup(float db) {
     mCompMakeupDb.store(std::clamp(db, 0.0f, 18.0f), std::memory_order_relaxed);
 }
 
-// Delay Engine A Controls (DD-8 1ms to 10,000ms)
+// Delay Engine A (Echo 1) Controls
 void AudioEngine::setDelayAEnabled(bool enabled) {
     mDelayAEnabled.store(enabled, std::memory_order_relaxed);
 }
 
+void AudioEngine::setDelayAMode(int32_t mode) {
+    mDelayAMode.store(std::clamp(mode, 0, 8), std::memory_order_relaxed);
+}
+
 void AudioEngine::setDelayATimeMs(float ms) {
-    mDelayATimeMs.store(std::clamp(ms, 1.0f, 10000.0f), std::memory_order_relaxed);
+    mDelayATimeMs.store(std::clamp(ms, 1.0f, 3200.0f), std::memory_order_relaxed);
 }
 
 void AudioEngine::setDelayAFeedback(float feedback) {
@@ -239,13 +396,17 @@ void AudioEngine::setDelayAPan(float pan) {
     mDelayAPan.store(std::clamp(pan, -1.0f, 1.0f), std::memory_order_relaxed);
 }
 
-// Delay Engine B Controls
+// Delay Engine B (Echo 2) Controls
 void AudioEngine::setDelayBEnabled(bool enabled) {
     mDelayBEnabled.store(enabled, std::memory_order_relaxed);
 }
 
+void AudioEngine::setDelayBMode(int32_t mode) {
+    mDelayBMode.store(std::clamp(mode, 0, 8), std::memory_order_relaxed);
+}
+
 void AudioEngine::setDelayBTimeMs(float ms) {
-    mDelayBTimeMs.store(std::clamp(ms, 1.0f, 10000.0f), std::memory_order_relaxed);
+    mDelayBTimeMs.store(std::clamp(ms, 1.0f, 3200.0f), std::memory_order_relaxed);
 }
 
 void AudioEngine::setDelayBFeedback(float feedback) {
@@ -264,9 +425,9 @@ void AudioEngine::setDelayBPan(float pan) {
     mDelayBPan.store(std::clamp(pan, -1.0f, 1.0f), std::memory_order_relaxed);
 }
 
-// BOSS DD-8 Mode, Hold Loop, Ping-Pong & Global Delay Controls
+// Global Delay, Ping-Pong, Circular Orbit & Hold Loop
 void AudioEngine::setDelayMode(int32_t mode) {
-    mDelayMode.store(std::clamp(mode, 0, 10), std::memory_order_relaxed);
+    setDelayAMode(mode);
 }
 
 void AudioEngine::setHoldLoop(bool hold) {
@@ -295,6 +456,10 @@ void AudioEngine::setDelayHighCut(float hz) {
 
 void AudioEngine::setDelayStereoWidth(float width) {
     mDelayStereoWidth.store(std::clamp(width, 0.0f, 1.5f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setOrbitDepth(float depth) {
+    mOrbitDepth.store(std::clamp(depth, 0.0f, 1.0f), std::memory_order_relaxed);
 }
 
 void AudioEngine::clearDelayBuffers() {
@@ -338,24 +503,143 @@ void AudioEngine::clearReverbBuffers() {
     mClearReverbRequested.store(true, std::memory_order_relaxed);
 }
 
-inline float AudioEngine::softClip(float sample) const {
-    if (sample > 0.95f || sample < -0.95f) {
-        return std::tanh(sample);
+// =========================================================================
+// Studio 48kHz Stereo WAV Recording (Zero-Glitch Lock-Free Ring Buffer)
+// =========================================================================
+bool AudioEngine::startRecording(const std::string& filePath) {
+    stopRecording();
+    std::lock_guard<std::mutex> lock(mRecMutex);
+
+    if (filePath.empty()) return false;
+
+    // Quick test that file path is writable
+    {
+        std::ofstream testOut(filePath, std::ios::binary | std::ios::trunc);
+        if (!testOut.is_open()) {
+            LOGE("Cannot open recording file: %s", filePath.c_str());
+            return false;
+        }
     }
-    return sample;
+
+    mRecWritePos.store(0, std::memory_order_relaxed);
+    mRecReadPos.store(0, std::memory_order_relaxed);
+    mRecordedFrames.store(0, std::memory_order_relaxed);
+
+    const int32_t currentRate = std::max(8000, mSampleRate.load(std::memory_order_relaxed));
+    mRecThreadRunning.store(true, std::memory_order_release);
+    mIsRecording.store(true, std::memory_order_release);
+
+    mRecWriterThread = std::thread(&AudioEngine::recorderThreadLoop, this, filePath, currentRate);
+    LOGI("WAV Studio Recording Started: %s (%d Hz Stereo)", filePath.c_str(), currentRate);
+    return true;
+}
+
+void AudioEngine::stopRecording() {
+    std::lock_guard<std::mutex> lock(mRecMutex);
+    mIsRecording.store(false, std::memory_order_release);
+    mRecThreadRunning.store(false, std::memory_order_release);
+    if (mRecWriterThread.joinable()) {
+        mRecWriterThread.join();
+    }
+}
+
+int64_t AudioEngine::getRecordingDurationMs() const {
+    const int32_t sr = std::max(8000, mSampleRate.load(std::memory_order_relaxed));
+    const uint64_t frames = mRecordedFrames.load(std::memory_order_relaxed);
+    return static_cast<int64_t>((frames * 1000ULL) / static_cast<uint64_t>(sr));
+}
+
+void AudioEngine::recorderThreadLoop(std::string filePath, int32_t sampleRate) {
+    std::ofstream wavFile(filePath, std::ios::binary | std::ios::trunc);
+    if (!wavFile.is_open()) {
+        mIsRecording.store(false, std::memory_order_release);
+        mRecThreadRunning.store(false, std::memory_order_release);
+        return;
+    }
+
+    writeWavHeader(wavFile, static_cast<uint32_t>(sampleRate), 2u, 0u);
+
+    std::vector<int16_t> pcmChunk;
+    pcmChunk.reserve(4096);
+    uint64_t totalFramesWritten = 0;
+
+    while (mRecThreadRunning.load(std::memory_order_acquire) ||
+           mRecReadPos.load(std::memory_order_relaxed) != mRecWritePos.load(std::memory_order_acquire)) {
+
+        size_t readPos = mRecReadPos.load(std::memory_order_relaxed);
+        const size_t writePos = mRecWritePos.load(std::memory_order_acquire);
+
+        if (readPos == writePos) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            continue;
+        }
+
+        pcmChunk.clear();
+        while (readPos != writePos && pcmChunk.size() < 4096) {
+            const float sample = std::clamp(mRecRingBuffer[readPos], -1.0f, 1.0f);
+            const int16_t pcm = static_cast<int16_t>(std::lrintf(sample * 32767.0f));
+            pcmChunk.push_back(pcm);
+            readPos = (readPos + 1) & kRecRingMask;
+        }
+
+        mRecReadPos.store(readPos, std::memory_order_release);
+
+        if (!pcmChunk.empty()) {
+            wavFile.write(reinterpret_cast<const char*>(pcmChunk.data()),
+                          static_cast<std::streamsize>(pcmChunk.size() * sizeof(int16_t)));
+            totalFramesWritten += static_cast<uint64_t>(pcmChunk.size() / 2);
+            mRecordedFrames.store(totalFramesWritten, std::memory_order_relaxed);
+        }
+    }
+
+    const uint32_t dataBytes = static_cast<uint32_t>(totalFramesWritten * 2u * sizeof(int16_t));
+    writeWavHeader(wavFile, static_cast<uint32_t>(sampleRate), 2u, dataBytes);
+    wavFile.flush();
+    wavFile.close();
+    LOGI("WAV Studio Recording Saved: %llu frames (%u bytes)",
+         static_cast<unsigned long long>(totalFramesWritten), dataBytes);
+}
+
+inline float AudioEngine::brickwallLimit(float sample) {
+    // Transparent mastering limiter: keeps loud Naat aalaap crystal clear with zero harsh distortion
+    const float absVal = std::fabs(sample);
+    if (absVal > mLimiterEnv) {
+        mLimiterEnv += 0.35f * (absVal - mLimiterEnv);
+    } else {
+        mLimiterEnv += 0.0012f * (absVal - mLimiterEnv);
+    }
+
+    float limited = sample;
+    if (mLimiterEnv > 0.88f) {
+        const float gain = 0.88f / mLimiterEnv;
+        limited *= gain;
+    }
+
+    if (limited > 0.96f || limited < -0.96f) {
+        limited = std::tanh(limited);
+    }
+    return limited;
 }
 
 oboe::DataCallbackResult AudioEngine::onAudioReady(
-    oboe::AudioStream *audioStream,
-    void *audioData,
+    oboe::AudioStream* audioStream,
+    void* audioData,
     int32_t numFrames) {
 
-    auto *output = static_cast<float *>(audioData);
+    auto* output = static_cast<float*>(audioData);
     const int32_t framesToProcess = std::min(numFrames, kMaxBufferFrames);
 
     if (!mInputStream) {
         std::fill(output, output + (numFrames * mOutputChannelCount), 0.0f);
         return oboe::DataCallbackResult::Continue;
+    }
+
+    // Drain any stale startup input buffer once so live mic latency stays ultra-low
+    if (mDrainInputPending.exchange(false, std::memory_order_relaxed)) {
+        for (int flushTry = 0; flushTry < 16; ++flushTry) {
+            auto flushed = mInputStream->read(mInputScratch.data(), framesToProcess, 0);
+            if (!flushed || flushed.value() <= 0) break;
+        }
     }
 
     auto readResult = mInputStream->read(mInputScratch.data(), framesToProcess, 0);
@@ -376,10 +660,26 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         mReverb.clear();
     }
 
-    // Read lock-free parameters once per block
+    const float sr = static_cast<float>(std::max(8000, mSampleRate.load(std::memory_order_relaxed)));
+
     mInputGainSmoother.setTarget(mTargetInputGain.load(std::memory_order_relaxed));
     mOutputGainSmoother.setTarget(mTargetOutputGain.load(std::memory_order_relaxed));
 
+    // Smart Vocal Polish parameters
+    const float softBoost = mSoftVoiceBoost.load(std::memory_order_relaxed);
+    const bool gateEnabled = mNoiseGateEnabled.load(std::memory_order_relaxed);
+    const float gateThreshLin = std::pow(10.0f, mNoiseGateThreshDb.load(std::memory_order_relaxed) / 20.0f);
+    const float deEsserAmt = mDeEsserAmount.load(std::memory_order_relaxed);
+    const bool antiFeedbackOn = mAntiFeedbackEnabled.load(std::memory_order_relaxed);
+    const float shineAmt = mVocalShine.load(std::memory_order_relaxed);
+
+    if (std::fabs(shineAmt - mLastShineAmount) > 0.005f) {
+        mShineFilterL.setHighShelf(sr, 4800.0f, shineAmt * 5.5f);
+        mShineFilterR.setHighShelf(sr, 4800.0f, shineAmt * 5.5f);
+        mLastShineAmount = shineAmt;
+    }
+
+    // Vocal Chain (3-Band EQ + Studio Compressor)
     VocalEqParams eqParams;
     eqParams.enabled = mEqEnabled.load(std::memory_order_relaxed);
     eqParams.lowGainDb = mEqLowGainDb.load(std::memory_order_relaxed);
@@ -397,8 +697,10 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
     compParams.makeupGainDb = mCompMakeupDb.load(std::memory_order_relaxed);
     mVocalChain.setCompParams(compParams);
 
+    // Delay Engine A (Echo 1) & B (Echo 2)
     DelayChannelParams paramsA;
     paramsA.enabled = mDelayAEnabled.load(std::memory_order_relaxed);
+    paramsA.mode = mDelayAMode.load(std::memory_order_relaxed);
     paramsA.delayTimeMs = mDelayATimeMs.load(std::memory_order_relaxed);
     paramsA.feedback = mDelayAFeedback.load(std::memory_order_relaxed);
     paramsA.mix = mDelayAMix.load(std::memory_order_relaxed);
@@ -408,6 +710,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
 
     DelayChannelParams paramsB;
     paramsB.enabled = mDelayBEnabled.load(std::memory_order_relaxed);
+    paramsB.mode = mDelayBMode.load(std::memory_order_relaxed);
     paramsB.delayTimeMs = mDelayBTimeMs.load(std::memory_order_relaxed);
     paramsB.feedback = mDelayBFeedback.load(std::memory_order_relaxed);
     paramsB.mix = mDelayBMix.load(std::memory_order_relaxed);
@@ -415,20 +718,22 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
     paramsB.pan = mDelayBPan.load(std::memory_order_relaxed);
     mDualDelay.setDelayBParams(paramsB);
 
-    const int32_t currentDelayMode = mDelayMode.load(std::memory_order_relaxed);
+    const bool globalBypass = mBypass.load(std::memory_order_relaxed);
+    const bool effectiveDelayBypass = globalBypass || mDelayBypass.load(std::memory_order_relaxed);
+
     mDualDelay.setGlobalParams(
-        mDelayBypass.load(std::memory_order_relaxed),
+        effectiveDelayBypass,
         mPingPong.load(std::memory_order_relaxed),
         mHoldLoop.load(std::memory_order_relaxed),
-        currentDelayMode,
         mDelayMasterMix.load(std::memory_order_relaxed),
         mDelayLowCutHz.load(std::memory_order_relaxed),
         mDelayHighCutHz.load(std::memory_order_relaxed),
-        mDelayStereoWidth.load(std::memory_order_relaxed)
+        mDelayStereoWidth.load(std::memory_order_relaxed),
+        mOrbitDepth.load(std::memory_order_relaxed)
     );
 
     ReverbParams revParams;
-    revParams.enabled = mReverbEnabled.load(std::memory_order_relaxed);
+    revParams.enabled = !globalBypass && mReverbEnabled.load(std::memory_order_relaxed);
     revParams.mode = mReverbMode.load(std::memory_order_relaxed);
     revParams.roomSize = mReverbRoomSize.load(std::memory_order_relaxed);
     revParams.damping = mReverbDamping.load(std::memory_order_relaxed);
@@ -436,15 +741,18 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
     revParams.lowCutHz = mReverbLowCutHz.load(std::memory_order_relaxed);
     revParams.width = mReverbWidth.load(std::memory_order_relaxed);
     revParams.mix = mReverbMix.load(std::memory_order_relaxed);
-
-    // DD-8 Mode 5 (+RV): Always blend lush stereo reverb with Delay
-    if (currentDelayMode == 5) {
-        revParams.enabled = true;
-        revParams.mix = std::max(revParams.mix, 0.34f);
-    }
     mReverb.setParams(revParams);
 
-    const bool bypass = mBypass.load(std::memory_order_relaxed);
+    const float gateAtk = 1.0f - std::exp(-1.0f / (0.004f * sr));
+    const float gateRel = 1.0f - std::exp(-1.0f / (0.120f * sr));
+    const float lvlAtk = 1.0f - std::exp(-1.0f / (0.025f * sr));
+    const float lvlRel = 1.0f - std::exp(-1.0f / (0.280f * sr));
+    const float deEssAtk = 1.0f - std::exp(-1.0f / (0.003f * sr));
+    const float deEssRel = 1.0f - std::exp(-1.0f / (0.045f * sr));
+
+    const bool recordingNow = mIsRecording.load(std::memory_order_acquire);
+    size_t recWrite = mRecWritePos.load(std::memory_order_relaxed);
+    const size_t recRead = mRecReadPos.load(std::memory_order_acquire);
 
     float localInPeak = 0.0f;
     float localOutPeak = 0.0f;
@@ -454,33 +762,99 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         const float inGain = mInputGainSmoother.process();
         const float outGain = mOutputGainSmoother.process();
 
-        float inL = mInputScratch[i * mInputChannelCount];
-        float inR = (mInputChannelCount > 1) ? mInputScratch[i * mInputChannelCount + 1] : inL;
+        float inL = mInputScratch[i * mInputChannelCount] * inGain;
+        float inR = ((mInputChannelCount > 1) ? mInputScratch[i * mInputChannelCount + 1] : mInputScratch[i * mInputChannelCount]) * inGain;
 
-        inL *= inGain;
-        inR *= inGain;
+        const float rawAbs = std::max(std::fabs(inL), std::fabs(inR));
+        localInPeak = std::max(localInPeak, rawAbs);
 
-        localInPeak = std::max(localInPeak, std::max(std::fabs(inL), std::fabs(inR)));
+        // 1. Smart Noise Gate (silences fan/hiss only during pauses)
+        if (gateEnabled) {
+            if (rawAbs > mGateEnv) {
+                mGateEnv += gateAtk * (rawAbs - mGateEnv);
+            } else {
+                mGateEnv += gateRel * (rawAbs - mGateEnv);
+            }
+            const float targetGate = (mGateEnv >= gateThreshLin)
+                ? 1.0f
+                : std::clamp((mGateEnv / std::max(gateThreshLin, 0.0001f)), 0.06f, 1.0f);
+            mGateGain += ((targetGate > mGateGain) ? gateAtk : gateRel) * (targetGate - mGateGain);
+            inL *= mGateGain;
+            inR *= mGateGain;
+        }
+
+        // 2. Smart Soft-Voice Auto-Leveler (lifts quiet singing loud & clear without boosting noise or clipping loud aalaap)
+        if (softBoost > 0.01f) {
+            const float gatedAbs = std::max(std::fabs(inL), std::fabs(inR));
+            if (gatedAbs > mLevelerEnv) {
+                mLevelerEnv += lvlAtk * (gatedAbs - mLevelerEnv);
+            } else {
+                mLevelerEnv += lvlRel * (gatedAbs - mLevelerEnv);
+            }
+
+            float targetLvlGain = 1.0f;
+            if (mLevelerEnv > (gateThreshLin * 1.4f)) {
+                const float desiredLevel = 0.24f + softBoost * 0.14f;
+                const float maxLift = 1.0f + softBoost * 2.6f; // Up to ~3.6x clean lift on soft voice
+                targetLvlGain = std::clamp(desiredLevel / std::max(mLevelerEnv, 0.012f), 1.0f, maxLift);
+            }
+            mLevelerGain += ((targetLvlGain < mLevelerGain) ? lvlAtk : lvlRel) * (targetLvlGain - mLevelerGain);
+            inL *= mLevelerGain;
+            inR *= mLevelerGain;
+        }
 
         float procL = inL;
         float procR = inR;
 
-        if (!bypass) {
-            // Studio Signal Chain: Vocal EQ & Compressor -> BOSS DD-8 Dual Delay -> Stereo Reverb
-            mVocalChain.processSample(procL, procR, procL, procR);
-            mDualDelay.processSample(procL, procR, procL, procR);
-            mReverb.processSample(procL, procR, procL, procR);
+        // 3. Anti-Seeti (Live PA Feedback Squeal Protection)
+        if (antiFeedbackOn) {
+            procL = mAntiSeetiNotch3L.process(mAntiSeetiNotch2L.process(mAntiSeetiNotch1L.process(procL)));
+            procR = mAntiSeetiNotch3R.process(mAntiSeetiNotch2R.process(mAntiSeetiNotch1R.process(procR)));
         }
 
+        // 4. Studio Vocal EQ + Compressor
+        if (!globalBypass) {
+            mVocalChain.processSample(procL, procR, procL, procR);
+        }
+
+        // 5. Vocal Shine (Studio Khanak) & Soft De-Esser (tames harsh s/sh)
+        if (!globalBypass) {
+            if (shineAmt > 0.01f) {
+                procL = mShineFilterL.process(procL);
+                procR = mShineFilterR.process(procR);
+            }
+
+            if (deEsserAmt > 0.01f) {
+                const float sibL = mDeEsserDetectL.process(procL);
+                const float sibR = mDeEsserDetectR.process(procR);
+                const float sibMag = std::max(std::fabs(sibL), std::fabs(sibR));
+                mDeEsserEnv += ((sibMag > mDeEsserEnv) ? deEssAtk : deEssRel) * (sibMag - mDeEsserEnv);
+
+                const float sibThresh = 0.045f;
+                if (mDeEsserEnv > sibThresh) {
+                    const float reduction = std::clamp((mDeEsserEnv - sibThresh) * 5.5f * deEsserAmt, 0.0f, 0.65f);
+                    procL -= sibL * reduction;
+                    procR -= sibR * reduction;
+                }
+            }
+        }
+
+        // 6. Dual Delay Engine (ALWAYS processed so Bypass has Smooth Natural Tails!)
+        mDualDelay.processSample(procL, procR, procL, procR);
+
+        // 7. Stereo Hall / Plate / Room Reverb
+        mReverb.processSample(procL, procR, procL, procR);
+
+        // 8. Master Output Gain + Transparent Brickwall Limiter (zero clipping / zero distortion)
         procL *= outGain;
         procR *= outGain;
 
-        if (std::fabs(procL) >= 0.99f || std::fabs(procR) >= 0.99f) {
+        if (std::fabs(procL) >= 0.98f || std::fabs(procR) >= 0.98f) {
             clipped = true;
         }
 
-        procL = softClip(procL);
-        procR = softClip(procR);
+        procL = brickwallLimit(procL);
+        procR = brickwallLimit(procR);
 
         localOutPeak = std::max(localOutPeak, std::max(std::fabs(procL), std::fabs(procR)));
 
@@ -488,6 +862,21 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         if (mOutputChannelCount > 1) {
             output[i * mOutputChannelCount + 1] = procR;
         }
+
+        // 9. Lock-Free Stereo Capture to WAV Recording Ring Buffer
+        if (recordingNow) {
+            const size_t next1 = (recWrite + 1) & kRecRingMask;
+            const size_t next2 = (recWrite + 2) & kRecRingMask;
+            if (next1 != recRead && next2 != recRead) {
+                mRecRingBuffer[recWrite] = procL;
+                mRecRingBuffer[next1] = procR;
+                recWrite = next2;
+            }
+        }
+    }
+
+    if (recordingNow) {
+        mRecWritePos.store(recWrite, std::memory_order_release);
     }
 
     if (numFrames > framesToProcess) {
@@ -506,7 +895,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
     return oboe::DataCallbackResult::Continue;
 }
 
-void AudioEngine::onErrorAfterClose(oboe::AudioStream *audioStream, oboe::Result error) {
+void AudioEngine::onErrorAfterClose(oboe::AudioStream* audioStream, oboe::Result error) {
     LOGE("Audio stream error: %s", oboe::convertToText(error));
     if (error == oboe::Result::ErrorDisconnected && mShouldRun.load(std::memory_order_relaxed)) {
         std::lock_guard<std::mutex> lock(mEngineMutex);
