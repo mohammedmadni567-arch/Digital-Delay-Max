@@ -9,6 +9,8 @@ add_library(
     AudioEngine.cpp
     JniBridge.cpp
     dsp/DelayEngine.cpp
+    dsp/VocalChain.cpp
+    dsp/ReverbEngine.cpp
 )
 
 target_include_directories(
