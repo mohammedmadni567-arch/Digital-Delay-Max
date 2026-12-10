@@ -70,12 +70,15 @@ bool AudioEngine::openStreamsLocked() {
     mSampleRate.store(actualRate, std::memory_order_relaxed);
     mFramesPerBurst.store(burstFrames, std::memory_order_relaxed);
 
-    // Prepare click-free smoothers at actual hardware sample rate
-    mInputGainSmoother.prepare(static_cast<float>(actualRate), 15.0f);
+    // Prepare click-free smoothers and Dual Delay DSP at actual hardware sample rate
+    const float sampleRateFloat = static_cast<float>(actualRate);
+    mInputGainSmoother.prepare(sampleRateFloat, 15.0f);
     mInputGainSmoother.reset(mTargetInputGain.load(std::memory_order_relaxed));
 
-    mOutputGainSmoother.prepare(static_cast<float>(actualRate), 15.0f);
+    mOutputGainSmoother.prepare(sampleRateFloat, 15.0f);
     mOutputGainSmoother.reset(mTargetOutputGain.load(std::memory_order_relaxed));
+
+    mDualDelay.prepare(sampleRateFloat);
 
     // 2. Open Matching Low-Latency Input Stream
     oboe::AudioStreamBuilder inBuilder;
@@ -100,7 +103,6 @@ bool AudioEngine::openStreamsLocked() {
 
     mInputChannelCount = mInputStream->getChannelCount();
 
-    // Start input stream first so audio is ready for output callback
     oboe::Result startIn = mInputStream->requestStart();
     oboe::Result startOut = mOutputStream->requestStart();
 
@@ -146,8 +148,10 @@ void AudioEngine::stop() {
 void AudioEngine::reset() {
     mInputGainSmoother.reset(mTargetInputGain.load(std::memory_order_relaxed));
     mOutputGainSmoother.reset(mTargetOutputGain.load(std::memory_order_relaxed));
+    mClearDelayRequested.store(true, std::memory_order_relaxed);
 }
 
+// Master controls
 void AudioEngine::setInputGain(float gain) {
     mTargetInputGain.store(std::clamp(gain, 0.0f, 4.0f), std::memory_order_relaxed);
 }
@@ -158,6 +162,85 @@ void AudioEngine::setOutputGain(float gain) {
 
 void AudioEngine::setBypass(bool bypass) {
     mBypass.store(bypass, std::memory_order_relaxed);
+}
+
+// Delay Engine A Controls
+void AudioEngine::setDelayAEnabled(bool enabled) {
+    mDelayAEnabled.store(enabled, std::memory_order_relaxed);
+}
+
+void AudioEngine::setDelayATimeMs(float ms) {
+    mDelayATimeMs.store(std::clamp(ms, 10.0f, 2400.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setDelayAFeedback(float feedback) {
+    mDelayAFeedback.store(std::clamp(feedback, 0.0f, 0.96f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setDelayAMix(float mix) {
+    mDelayAMix.store(std::clamp(mix, 0.0f, 1.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setDelayATone(float tone) {
+    mDelayATone.store(std::clamp(tone, 0.0f, 1.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setDelayAPan(float pan) {
+    mDelayAPan.store(std::clamp(pan, -1.0f, 1.0f), std::memory_order_relaxed);
+}
+
+// Delay Engine B Controls
+void AudioEngine::setDelayBEnabled(bool enabled) {
+    mDelayBEnabled.store(enabled, std::memory_order_relaxed);
+}
+
+void AudioEngine::setDelayBTimeMs(float ms) {
+    mDelayBTimeMs.store(std::clamp(ms, 10.0f, 2400.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setDelayBFeedback(float feedback) {
+    mDelayBFeedback.store(std::clamp(feedback, 0.0f, 0.96f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setDelayBMix(float mix) {
+    mDelayBMix.store(std::clamp(mix, 0.0f, 1.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setDelayBTone(float tone) {
+    mDelayBTone.store(std::clamp(tone, 0.0f, 1.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setDelayBPan(float pan) {
+    mDelayBPan.store(std::clamp(pan, -1.0f, 1.0f), std::memory_order_relaxed);
+}
+
+// Global Delay & Ping-Pong Controls
+void AudioEngine::setDelayBypass(bool bypass) {
+    mDelayBypass.store(bypass, std::memory_order_relaxed);
+}
+
+void AudioEngine::setPingPong(bool pingPong) {
+    mPingPong.store(pingPong, std::memory_order_relaxed);
+}
+
+void AudioEngine::setDelayMasterMix(float mix) {
+    mDelayMasterMix.store(std::clamp(mix, 0.0f, 1.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setDelayLowCut(float hz) {
+    mDelayLowCutHz.store(std::clamp(hz, 20.0f, 1000.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setDelayHighCut(float hz) {
+    mDelayHighCutHz.store(std::clamp(hz, 1200.0f, 18000.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setDelayStereoWidth(float width) {
+    mDelayStereoWidth.store(std::clamp(width, 0.0f, 1.5f), std::memory_order_relaxed);
+}
+
+void AudioEngine::clearDelayBuffers() {
+    mClearDelayRequested.store(true, std::memory_order_relaxed);
 }
 
 inline float AudioEngine::softClip(float sample) const {
@@ -175,13 +258,11 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
     auto *output = static_cast<float *>(audioData);
     const int32_t framesToProcess = std::min(numFrames, kMaxBufferFrames);
 
-    // Zero output if input stream is not ready
     if (!mInputStream) {
         std::fill(output, output + (numFrames * mOutputChannelCount), 0.0f);
         return oboe::DataCallbackResult::Continue;
     }
 
-    // Non-blocking read from input stream (timeout = 0)
     auto readResult = mInputStream->read(mInputScratch.data(), framesToProcess, 0);
     int32_t framesRead = readResult ? readResult.value() : 0;
 
@@ -193,8 +274,41 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         );
     }
 
+    if (mClearDelayRequested.exchange(false, std::memory_order_relaxed)) {
+        mDualDelay.clear();
+    }
+
+    // Read lock-free parameters once per block
     mInputGainSmoother.setTarget(mTargetInputGain.load(std::memory_order_relaxed));
     mOutputGainSmoother.setTarget(mTargetOutputGain.load(std::memory_order_relaxed));
+
+    DelayChannelParams paramsA;
+    paramsA.enabled = mDelayAEnabled.load(std::memory_order_relaxed);
+    paramsA.delayTimeMs = mDelayATimeMs.load(std::memory_order_relaxed);
+    paramsA.feedback = mDelayAFeedback.load(std::memory_order_relaxed);
+    paramsA.mix = mDelayAMix.load(std::memory_order_relaxed);
+    paramsA.tone = mDelayATone.load(std::memory_order_relaxed);
+    paramsA.pan = mDelayAPan.load(std::memory_order_relaxed);
+    mDualDelay.setDelayAParams(paramsA);
+
+    DelayChannelParams paramsB;
+    paramsB.enabled = mDelayBEnabled.load(std::memory_order_relaxed);
+    paramsB.delayTimeMs = mDelayBTimeMs.load(std::memory_order_relaxed);
+    paramsB.feedback = mDelayBFeedback.load(std::memory_order_relaxed);
+    paramsB.mix = mDelayBMix.load(std::memory_order_relaxed);
+    paramsB.tone = mDelayBTone.load(std::memory_order_relaxed);
+    paramsB.pan = mDelayBPan.load(std::memory_order_relaxed);
+    mDualDelay.setDelayBParams(paramsB);
+
+    mDualDelay.setGlobalParams(
+        mDelayBypass.load(std::memory_order_relaxed),
+        mPingPong.load(std::memory_order_relaxed),
+        mDelayMasterMix.load(std::memory_order_relaxed),
+        mDelayLowCutHz.load(std::memory_order_relaxed),
+        mDelayHighCutHz.load(std::memory_order_relaxed),
+        mDelayStereoWidth.load(std::memory_order_relaxed)
+    );
+
     const bool bypass = mBypass.load(std::memory_order_relaxed);
 
     float localInPeak = 0.0f;
@@ -217,7 +331,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         float procR = inR;
 
         if (!bypass) {
-            // Phase 2 & 3 DSP Chain (EQ -> Compressor -> Dual Delay -> Reverb) plugs in right here
+            mDualDelay.processSample(inL, inR, procL, procR);
         }
 
         procL *= outGain;
@@ -238,7 +352,6 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         }
     }
 
-    // Zero any extra frames beyond kMaxBufferFrames
     if (numFrames > framesToProcess) {
         std::fill(
             output + (framesToProcess * mOutputChannelCount),
@@ -257,7 +370,6 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
 void AudioEngine::onErrorAfterClose(oboe::AudioStream *audioStream, oboe::Result error) {
     LOGE("Audio stream error: %s", oboe::convertToText(error));
     if (error == oboe::Result::ErrorDisconnected && mShouldRun.load(std::memory_order_relaxed)) {
-        // Safe recovery when headphones or USB OTG audio device is plugged/unplugged
         std::lock_guard<std::mutex> lock(mEngineMutex);
         if (mShouldRun.load(std::memory_order_relaxed)) {
             closeStreamsLocked();
