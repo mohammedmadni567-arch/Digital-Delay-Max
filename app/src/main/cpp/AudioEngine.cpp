@@ -116,7 +116,7 @@ bool AudioEngine::openStreamsLocked() {
     }
 
     mIsRunning.store(true, std::memory_order_relaxed);
-    LOGI("DDM Engine Started | Rate=%d Hz | Burst=%d | InCh=%d | OutCh=%d",
+    LOGI("DDM DD-8 Engine Started | Rate=%d Hz | Burst=%d | InCh=%d | OutCh=%d",
          actualRate, burstFrames, mInputChannelCount, mOutputChannelCount);
     return true;
 }
@@ -214,13 +214,13 @@ void AudioEngine::setCompMakeup(float db) {
     mCompMakeupDb.store(std::clamp(db, 0.0f, 18.0f), std::memory_order_relaxed);
 }
 
-// Delay Engine A Controls
+// Delay Engine A Controls (DD-8 1ms to 10,000ms)
 void AudioEngine::setDelayAEnabled(bool enabled) {
     mDelayAEnabled.store(enabled, std::memory_order_relaxed);
 }
 
 void AudioEngine::setDelayATimeMs(float ms) {
-    mDelayATimeMs.store(std::clamp(ms, 10.0f, 2400.0f), std::memory_order_relaxed);
+    mDelayATimeMs.store(std::clamp(ms, 1.0f, 10000.0f), std::memory_order_relaxed);
 }
 
 void AudioEngine::setDelayAFeedback(float feedback) {
@@ -245,7 +245,7 @@ void AudioEngine::setDelayBEnabled(bool enabled) {
 }
 
 void AudioEngine::setDelayBTimeMs(float ms) {
-    mDelayBTimeMs.store(std::clamp(ms, 10.0f, 2400.0f), std::memory_order_relaxed);
+    mDelayBTimeMs.store(std::clamp(ms, 1.0f, 10000.0f), std::memory_order_relaxed);
 }
 
 void AudioEngine::setDelayBFeedback(float feedback) {
@@ -264,7 +264,15 @@ void AudioEngine::setDelayBPan(float pan) {
     mDelayBPan.store(std::clamp(pan, -1.0f, 1.0f), std::memory_order_relaxed);
 }
 
-// Global Delay & Ping-Pong Controls
+// BOSS DD-8 Mode, Hold Loop, Ping-Pong & Global Delay Controls
+void AudioEngine::setDelayMode(int32_t mode) {
+    mDelayMode.store(std::clamp(mode, 0, 10), std::memory_order_relaxed);
+}
+
+void AudioEngine::setHoldLoop(bool hold) {
+    mHoldLoop.store(hold, std::memory_order_relaxed);
+}
+
 void AudioEngine::setDelayBypass(bool bypass) {
     mDelayBypass.store(bypass, std::memory_order_relaxed);
 }
@@ -278,11 +286,11 @@ void AudioEngine::setDelayMasterMix(float mix) {
 }
 
 void AudioEngine::setDelayLowCut(float hz) {
-    mDelayLowCutHz.store(std::clamp(hz, 20.0f, 1000.0f), std::memory_order_relaxed);
+    mDelayLowCutHz.store(std::clamp(hz, 20.0f, 800.0f), std::memory_order_relaxed);
 }
 
 void AudioEngine::setDelayHighCut(float hz) {
-    mDelayHighCutHz.store(std::clamp(hz, 1200.0f, 18000.0f), std::memory_order_relaxed);
+    mDelayHighCutHz.store(std::clamp(hz, 1500.0f, 19500.0f), std::memory_order_relaxed);
 }
 
 void AudioEngine::setDelayStereoWidth(float width) {
@@ -407,9 +415,12 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
     paramsB.pan = mDelayBPan.load(std::memory_order_relaxed);
     mDualDelay.setDelayBParams(paramsB);
 
+    const int32_t currentDelayMode = mDelayMode.load(std::memory_order_relaxed);
     mDualDelay.setGlobalParams(
         mDelayBypass.load(std::memory_order_relaxed),
         mPingPong.load(std::memory_order_relaxed),
+        mHoldLoop.load(std::memory_order_relaxed),
+        currentDelayMode,
         mDelayMasterMix.load(std::memory_order_relaxed),
         mDelayLowCutHz.load(std::memory_order_relaxed),
         mDelayHighCutHz.load(std::memory_order_relaxed),
@@ -425,6 +436,12 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
     revParams.lowCutHz = mReverbLowCutHz.load(std::memory_order_relaxed);
     revParams.width = mReverbWidth.load(std::memory_order_relaxed);
     revParams.mix = mReverbMix.load(std::memory_order_relaxed);
+
+    // DD-8 Mode 5 (+RV): Always blend lush stereo reverb with Delay
+    if (currentDelayMode == 5) {
+        revParams.enabled = true;
+        revParams.mix = std::max(revParams.mix, 0.34f);
+    }
     mReverb.setParams(revParams);
 
     const bool bypass = mBypass.load(std::memory_order_relaxed);
@@ -449,7 +466,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         float procR = inR;
 
         if (!bypass) {
-            // Studio Signal Chain: Vocal EQ & Compressor -> Dual Delay A/B -> Stereo Reverb
+            // Studio Signal Chain: Vocal EQ & Compressor -> BOSS DD-8 Dual Delay -> Stereo Reverb
             mVocalChain.processSample(procL, procR, procL, procR);
             mDualDelay.processSample(procL, procR, procL, procR);
             mReverb.processSample(procL, procR, procL, procR);
