@@ -7,6 +7,8 @@
 #include <vector>
 #include "dsp/Smoother.h"
 #include "dsp/DelayEngine.h"
+#include "dsp/VocalChain.h"
+#include "dsp/ReverbEngine.h"
 
 namespace ddm {
 
@@ -27,6 +29,21 @@ public:
     void setInputGain(float gain);
     void setOutputGain(float gain);
     void setBypass(bool bypass);
+
+    // 3-Band Vocal EQ Controls
+    void setEqEnabled(bool enabled);
+    void setEqLowGain(float db);
+    void setEqMidFreq(float hz);
+    void setEqMidGain(float db);
+    void setEqHighGain(float db);
+
+    // Studio Vocal Compressor Controls
+    void setCompEnabled(bool enabled);
+    void setCompThreshold(float db);
+    void setCompRatio(float ratio);
+    void setCompAttack(float ms);
+    void setCompRelease(float ms);
+    void setCompMakeup(float db);
 
     // Delay Engine A Controls (Thread-Safe Atomics)
     void setDelayAEnabled(bool enabled);
@@ -53,9 +70,21 @@ public:
     void setDelayStereoWidth(float width);
     void clearDelayBuffers();
 
+    // Stereo Reverb Controls (Hall / Plate / Room)
+    void setReverbEnabled(bool enabled);
+    void setReverbMode(int32_t mode);
+    void setReverbRoomSize(float size);
+    void setReverbDamping(float damping);
+    void setReverbPreDelay(float ms);
+    void setReverbLowCut(float hz);
+    void setReverbWidth(float width);
+    void setReverbMix(float mix);
+    void clearReverbBuffers();
+
     // Real-time metering getters
     float getInputPeak() const { return mInputPeak.load(std::memory_order_relaxed); }
     float getOutputPeak() const { return mOutputPeak.load(std::memory_order_relaxed); }
+    float getCompGainReductionDb() const { return mCompGainReductionDb.load(std::memory_order_relaxed); }
     bool isClipping() const { return mIsClipping.load(std::memory_order_relaxed); }
 
     // Oboe real-time callbacks
@@ -97,6 +126,21 @@ private:
     std::atomic<float> mTargetOutputGain{1.0f};
     std::atomic<bool> mBypass{false};
 
+    // Vocal EQ atomic parameters
+    std::atomic<bool> mEqEnabled{true};
+    std::atomic<float> mEqLowGainDb{0.0f};
+    std::atomic<float> mEqMidFreqHz{2400.0f};
+    std::atomic<float> mEqMidGainDb{1.5f};
+    std::atomic<float> mEqHighGainDb{1.0f};
+
+    // Vocal Compressor atomic parameters
+    std::atomic<bool> mCompEnabled{true};
+    std::atomic<float> mCompThresholdDb{-18.0f};
+    std::atomic<float> mCompRatio{3.0f};
+    std::atomic<float> mCompAttackMs{12.0f};
+    std::atomic<float> mCompReleaseMs{120.0f};
+    std::atomic<float> mCompMakeupDb{2.0f};
+
     // Delay A atomic parameters
     std::atomic<bool> mDelayAEnabled{true};
     std::atomic<float> mDelayATimeMs{380.0f};
@@ -122,14 +166,28 @@ private:
     std::atomic<float> mDelayStereoWidth{1.0f};
     std::atomic<bool> mClearDelayRequested{false};
 
+    // Reverb atomic parameters
+    std::atomic<bool> mReverbEnabled{true};
+    std::atomic<int32_t> mReverbMode{0};
+    std::atomic<float> mReverbRoomSize{0.72f};
+    std::atomic<float> mReverbDamping{0.45f};
+    std::atomic<float> mReverbPreDelayMs{28.0f};
+    std::atomic<float> mReverbLowCutHz{140.0f};
+    std::atomic<float> mReverbWidth{1.0f};
+    std::atomic<float> mReverbMix{0.32f};
+    std::atomic<bool> mClearReverbRequested{false};
+
     // Meters
     std::atomic<float> mInputPeak{0.0f};
     std::atomic<float> mOutputPeak{0.0f};
+    std::atomic<float> mCompGainReductionDb{0.0f};
     std::atomic<bool> mIsClipping{false};
 
     OnePoleSmoother mInputGainSmoother;
     OnePoleSmoother mOutputGainSmoother;
+    VocalChain mVocalChain;
     DualDelayEngine mDualDelay;
+    ReverbEngine mReverb;
 };
 
 } // namespace ddm
