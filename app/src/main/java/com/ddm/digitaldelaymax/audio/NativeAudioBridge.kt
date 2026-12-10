@@ -18,6 +18,21 @@ object NativeAudioBridge {
     external fun setOutputGain(gain: Float)
     external fun setBypass(bypass: Boolean)
 
+    // 3-Band Vocal EQ Controls
+    external fun setEqEnabled(enabled: Boolean)
+    external fun setEqLowGain(db: Float)
+    external fun setEqMidFreq(hz: Float)
+    external fun setEqMidGain(db: Float)
+    external fun setEqHighGain(db: Float)
+
+    // Studio Vocal Compressor Controls
+    external fun setCompEnabled(enabled: Boolean)
+    external fun setCompThreshold(db: Float)
+    external fun setCompRatio(ratio: Float)
+    external fun setCompAttack(ms: Float)
+    external fun setCompRelease(ms: Float)
+    external fun setCompMakeup(db: Float)
+
     // Delay Engine A Controls
     external fun setDelayAEnabled(enabled: Boolean)
     external fun setDelayATimeMs(ms: Float)
@@ -43,8 +58,20 @@ object NativeAudioBridge {
     external fun setDelayStereoWidth(width: Float)
     external fun clearDelayBuffers()
 
+    // Stereo Reverb Controls (Hall / Plate / Room)
+    external fun setReverbEnabled(enabled: Boolean)
+    external fun setReverbMode(mode: Int)
+    external fun setReverbRoomSize(size: Float)
+    external fun setReverbDamping(damping: Float)
+    external fun setReverbPreDelay(ms: Float)
+    external fun setReverbLowCut(hz: Float)
+    external fun setReverbWidth(width: Float)
+    external fun setReverbMix(mix: Float)
+    external fun clearReverbBuffers()
+
     // Real-time Meters
     external fun getInputPeak(): Float
     external fun getOutputPeak(): Float
+    external fun getCompGainReductionDb(): Float
     external fun isClipping(): Boolean
 }
