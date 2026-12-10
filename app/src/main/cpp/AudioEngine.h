@@ -61,7 +61,9 @@ public:
     void setDelayBTone(float tone);
     void setDelayBPan(float pan);
 
-    // Global Delay & Ping-Pong Controls
+    // BOSS DD-8 Mode, Hold Loop, Ping-Pong & Global Delay Controls
+    void setDelayMode(int32_t mode);
+    void setHoldLoop(bool hold);
     void setDelayBypass(bool bypass);
     void setPingPong(bool pingPong);
     void setDelayMasterMix(float mix);
@@ -122,59 +124,61 @@ private:
     std::atomic<int32_t> mFramesPerBurst{192};
 
     // Master controls
-    std::atomic<float> mTargetInputGain{1.0f};
-    std::atomic<float> mTargetOutputGain{1.0f};
+    std::atomic<float> mTargetInputGain{1.15f};
+    std::atomic<float> mTargetOutputGain{1.05f};
     std::atomic<bool> mBypass{false};
 
     // Vocal EQ atomic parameters
     std::atomic<bool> mEqEnabled{true};
-    std::atomic<float> mEqLowGainDb{0.0f};
-    std::atomic<float> mEqMidFreqHz{2400.0f};
-    std::atomic<float> mEqMidGainDb{1.5f};
-    std::atomic<float> mEqHighGainDb{1.0f};
+    std::atomic<float> mEqLowGainDb{1.0f};
+    std::atomic<float> mEqMidFreqHz{2500.0f};
+    std::atomic<float> mEqMidGainDb{2.0f};
+    std::atomic<float> mEqHighGainDb{1.5f};
 
     // Vocal Compressor atomic parameters
     std::atomic<bool> mCompEnabled{true};
-    std::atomic<float> mCompThresholdDb{-18.0f};
+    std::atomic<float> mCompThresholdDb{-19.0f};
     std::atomic<float> mCompRatio{3.0f};
-    std::atomic<float> mCompAttackMs{12.0f};
-    std::atomic<float> mCompReleaseMs{120.0f};
+    std::atomic<float> mCompAttackMs{10.0f};
+    std::atomic<float> mCompReleaseMs{130.0f};
     std::atomic<float> mCompMakeupDb{2.0f};
 
-    // Delay A atomic parameters
+    // Delay A atomic parameters (up to 10,000ms for DD-8)
     std::atomic<bool> mDelayAEnabled{true};
-    std::atomic<float> mDelayATimeMs{380.0f};
-    std::atomic<float> mDelayAFeedback{0.35f};
-    std::atomic<float> mDelayAMix{0.45f};
-    std::atomic<float> mDelayATone{0.45f};
-    std::atomic<float> mDelayAPan{-0.15f};
+    std::atomic<float> mDelayATimeMs{390.0f};
+    std::atomic<float> mDelayAFeedback{0.42f};
+    std::atomic<float> mDelayAMix{0.68f};
+    std::atomic<float> mDelayATone{0.85f};
+    std::atomic<float> mDelayAPan{0.0f};
 
     // Delay B atomic parameters
     std::atomic<bool> mDelayBEnabled{false};
-    std::atomic<float> mDelayBTimeMs{570.0f};
-    std::atomic<float> mDelayBFeedback{0.30f};
-    std::atomic<float> mDelayBMix{0.35f};
-    std::atomic<float> mDelayBTone{0.40f};
+    std::atomic<float> mDelayBTimeMs{585.0f};
+    std::atomic<float> mDelayBFeedback{0.32f};
+    std::atomic<float> mDelayBMix{0.40f};
+    std::atomic<float> mDelayBTone{0.80f};
     std::atomic<float> mDelayBPan{0.15f};
 
-    // Global Delay atomic parameters
+    // BOSS DD-8 Mode & Global Delay atomic parameters (filters wide open = no echo cut)
+    std::atomic<int32_t> mDelayMode{0};
+    std::atomic<bool> mHoldLoop{false};
     std::atomic<bool> mDelayBypass{false};
     std::atomic<bool> mPingPong{false};
-    std::atomic<float> mDelayMasterMix{0.50f};
-    std::atomic<float> mDelayLowCutHz{110.0f};
-    std::atomic<float> mDelayHighCutHz{7200.0f};
-    std::atomic<float> mDelayStereoWidth{1.0f};
+    std::atomic<float> mDelayMasterMix{0.70f};
+    std::atomic<float> mDelayLowCutHz{20.0f};
+    std::atomic<float> mDelayHighCutHz{19500.0f};
+    std::atomic<float> mDelayStereoWidth{1.15f};
     std::atomic<bool> mClearDelayRequested{false};
 
     // Reverb atomic parameters
     std::atomic<bool> mReverbEnabled{true};
     std::atomic<int32_t> mReverbMode{0};
-    std::atomic<float> mReverbRoomSize{0.72f};
-    std::atomic<float> mReverbDamping{0.45f};
-    std::atomic<float> mReverbPreDelayMs{28.0f};
-    std::atomic<float> mReverbLowCutHz{140.0f};
-    std::atomic<float> mReverbWidth{1.0f};
-    std::atomic<float> mReverbMix{0.32f};
+    std::atomic<float> mReverbRoomSize{0.76f};
+    std::atomic<float> mReverbDamping{0.40f};
+    std::atomic<float> mReverbPreDelayMs{30.0f};
+    std::atomic<float> mReverbLowCutHz{130.0f};
+    std::atomic<float> mReverbWidth{1.15f};
+    std::atomic<float> mReverbMix{0.28f};
     std::atomic<bool> mClearReverbRequested{false};
 
     // Meters
