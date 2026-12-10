@@ -70,7 +70,7 @@ bool AudioEngine::openStreamsLocked() {
     mSampleRate.store(actualRate, std::memory_order_relaxed);
     mFramesPerBurst.store(burstFrames, std::memory_order_relaxed);
 
-    // Prepare click-free smoothers and Dual Delay DSP at actual hardware sample rate
+    // Prepare click-free smoothers and full DSP chain at actual hardware sample rate
     const float sampleRateFloat = static_cast<float>(actualRate);
     mInputGainSmoother.prepare(sampleRateFloat, 15.0f);
     mInputGainSmoother.reset(mTargetInputGain.load(std::memory_order_relaxed));
@@ -78,7 +78,9 @@ bool AudioEngine::openStreamsLocked() {
     mOutputGainSmoother.prepare(sampleRateFloat, 15.0f);
     mOutputGainSmoother.reset(mTargetOutputGain.load(std::memory_order_relaxed));
 
+    mVocalChain.prepare(sampleRateFloat);
     mDualDelay.prepare(sampleRateFloat);
+    mReverb.prepare(sampleRateFloat);
 
     // 2. Open Matching Low-Latency Input Stream
     oboe::AudioStreamBuilder inBuilder;
@@ -135,6 +137,7 @@ void AudioEngine::closeStreamsLocked() {
 
     mInputPeak.store(0.0f, std::memory_order_relaxed);
     mOutputPeak.store(0.0f, std::memory_order_relaxed);
+    mCompGainReductionDb.store(0.0f, std::memory_order_relaxed);
     mIsClipping.store(false, std::memory_order_relaxed);
 }
 
@@ -149,6 +152,7 @@ void AudioEngine::reset() {
     mInputGainSmoother.reset(mTargetInputGain.load(std::memory_order_relaxed));
     mOutputGainSmoother.reset(mTargetOutputGain.load(std::memory_order_relaxed));
     mClearDelayRequested.store(true, std::memory_order_relaxed);
+    mClearReverbRequested.store(true, std::memory_order_relaxed);
 }
 
 // Master controls
@@ -162,6 +166,52 @@ void AudioEngine::setOutputGain(float gain) {
 
 void AudioEngine::setBypass(bool bypass) {
     mBypass.store(bypass, std::memory_order_relaxed);
+}
+
+// 3-Band Vocal EQ Controls
+void AudioEngine::setEqEnabled(bool enabled) {
+    mEqEnabled.store(enabled, std::memory_order_relaxed);
+}
+
+void AudioEngine::setEqLowGain(float db) {
+    mEqLowGainDb.store(std::clamp(db, -12.0f, 12.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setEqMidFreq(float hz) {
+    mEqMidFreqHz.store(std::clamp(hz, 600.0f, 5000.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setEqMidGain(float db) {
+    mEqMidGainDb.store(std::clamp(db, -12.0f, 12.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setEqHighGain(float db) {
+    mEqHighGainDb.store(std::clamp(db, -12.0f, 12.0f), std::memory_order_relaxed);
+}
+
+// Studio Vocal Compressor Controls
+void AudioEngine::setCompEnabled(bool enabled) {
+    mCompEnabled.store(enabled, std::memory_order_relaxed);
+}
+
+void AudioEngine::setCompThreshold(float db) {
+    mCompThresholdDb.store(std::clamp(db, -40.0f, 0.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setCompRatio(float ratio) {
+    mCompRatio.store(std::clamp(ratio, 1.0f, 12.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setCompAttack(float ms) {
+    mCompAttackMs.store(std::clamp(ms, 1.0f, 80.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setCompRelease(float ms) {
+    mCompReleaseMs.store(std::clamp(ms, 20.0f, 500.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setCompMakeup(float db) {
+    mCompMakeupDb.store(std::clamp(db, 0.0f, 18.0f), std::memory_order_relaxed);
 }
 
 // Delay Engine A Controls
@@ -243,6 +293,43 @@ void AudioEngine::clearDelayBuffers() {
     mClearDelayRequested.store(true, std::memory_order_relaxed);
 }
 
+// Stereo Reverb Controls
+void AudioEngine::setReverbEnabled(bool enabled) {
+    mReverbEnabled.store(enabled, std::memory_order_relaxed);
+}
+
+void AudioEngine::setReverbMode(int32_t mode) {
+    mReverbMode.store(std::clamp(mode, 0, 2), std::memory_order_relaxed);
+}
+
+void AudioEngine::setReverbRoomSize(float size) {
+    mReverbRoomSize.store(std::clamp(size, 0.0f, 1.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setReverbDamping(float damping) {
+    mReverbDamping.store(std::clamp(damping, 0.0f, 1.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setReverbPreDelay(float ms) {
+    mReverbPreDelayMs.store(std::clamp(ms, 0.0f, 120.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setReverbLowCut(float hz) {
+    mReverbLowCutHz.store(std::clamp(hz, 20.0f, 600.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setReverbWidth(float width) {
+    mReverbWidth.store(std::clamp(width, 0.0f, 1.5f), std::memory_order_relaxed);
+}
+
+void AudioEngine::setReverbMix(float mix) {
+    mReverbMix.store(std::clamp(mix, 0.0f, 1.0f), std::memory_order_relaxed);
+}
+
+void AudioEngine::clearReverbBuffers() {
+    mClearReverbRequested.store(true, std::memory_order_relaxed);
+}
+
 inline float AudioEngine::softClip(float sample) const {
     if (sample > 0.95f || sample < -0.95f) {
         return std::tanh(sample);
@@ -277,10 +364,30 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
     if (mClearDelayRequested.exchange(false, std::memory_order_relaxed)) {
         mDualDelay.clear();
     }
+    if (mClearReverbRequested.exchange(false, std::memory_order_relaxed)) {
+        mReverb.clear();
+    }
 
     // Read lock-free parameters once per block
     mInputGainSmoother.setTarget(mTargetInputGain.load(std::memory_order_relaxed));
     mOutputGainSmoother.setTarget(mTargetOutputGain.load(std::memory_order_relaxed));
+
+    VocalEqParams eqParams;
+    eqParams.enabled = mEqEnabled.load(std::memory_order_relaxed);
+    eqParams.lowGainDb = mEqLowGainDb.load(std::memory_order_relaxed);
+    eqParams.midFreqHz = mEqMidFreqHz.load(std::memory_order_relaxed);
+    eqParams.midGainDb = mEqMidGainDb.load(std::memory_order_relaxed);
+    eqParams.highGainDb = mEqHighGainDb.load(std::memory_order_relaxed);
+    mVocalChain.setEqParams(eqParams);
+
+    VocalCompParams compParams;
+    compParams.enabled = mCompEnabled.load(std::memory_order_relaxed);
+    compParams.thresholdDb = mCompThresholdDb.load(std::memory_order_relaxed);
+    compParams.ratio = mCompRatio.load(std::memory_order_relaxed);
+    compParams.attackMs = mCompAttackMs.load(std::memory_order_relaxed);
+    compParams.releaseMs = mCompReleaseMs.load(std::memory_order_relaxed);
+    compParams.makeupGainDb = mCompMakeupDb.load(std::memory_order_relaxed);
+    mVocalChain.setCompParams(compParams);
 
     DelayChannelParams paramsA;
     paramsA.enabled = mDelayAEnabled.load(std::memory_order_relaxed);
@@ -309,6 +416,17 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         mDelayStereoWidth.load(std::memory_order_relaxed)
     );
 
+    ReverbParams revParams;
+    revParams.enabled = mReverbEnabled.load(std::memory_order_relaxed);
+    revParams.mode = mReverbMode.load(std::memory_order_relaxed);
+    revParams.roomSize = mReverbRoomSize.load(std::memory_order_relaxed);
+    revParams.damping = mReverbDamping.load(std::memory_order_relaxed);
+    revParams.preDelayMs = mReverbPreDelayMs.load(std::memory_order_relaxed);
+    revParams.lowCutHz = mReverbLowCutHz.load(std::memory_order_relaxed);
+    revParams.width = mReverbWidth.load(std::memory_order_relaxed);
+    revParams.mix = mReverbMix.load(std::memory_order_relaxed);
+    mReverb.setParams(revParams);
+
     const bool bypass = mBypass.load(std::memory_order_relaxed);
 
     float localInPeak = 0.0f;
@@ -331,7 +449,10 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         float procR = inR;
 
         if (!bypass) {
-            mDualDelay.processSample(inL, inR, procL, procR);
+            // Studio Signal Chain: Vocal EQ & Compressor -> Dual Delay A/B -> Stereo Reverb
+            mVocalChain.processSample(procL, procR, procL, procR);
+            mDualDelay.processSample(procL, procR, procL, procR);
+            mReverb.processSample(procL, procR, procL, procR);
         }
 
         procL *= outGain;
@@ -362,6 +483,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
 
     mInputPeak.store(localInPeak, std::memory_order_relaxed);
     mOutputPeak.store(localOutPeak, std::memory_order_relaxed);
+    mCompGainReductionDb.store(mVocalChain.getGainReductionDb(), std::memory_order_relaxed);
     mIsClipping.store(clipped, std::memory_order_relaxed);
 
     return oboe::DataCallbackResult::Continue;
