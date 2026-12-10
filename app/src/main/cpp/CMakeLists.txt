@@ -8,6 +8,7 @@ add_library(
     SHARED
     AudioEngine.cpp
     JniBridge.cpp
+    dsp/DelayEngine.cpp
 )
 
 target_include_directories(
