@@ -1,17 +1,17 @@
 #include <jni.h>
+#include <string>
 #include "AudioEngine.h"
 
 namespace {
 ddm::AudioEngine& getEngine() {
-    static ddm::AudioEngine instance;
-    return instance;
+    static ddm::AudioEngine engine;
+    return engine;
 }
 } // namespace
 
 extern "C" {
 
 // ==================== ENGINE LIFECYCLE ====================
-
 JNIEXPORT jboolean JNICALL
 Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_startEngine(
     JNIEnv*, jobject, jint sampleRate, jint inputDeviceId, jint outputDeviceId) {
@@ -44,7 +44,6 @@ Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_getFramesPerBurst(JNIEnv*, 
 }
 
 // ==================== MASTER INPUT / OUTPUT & BYPASS ====================
-
 JNIEXPORT void JNICALL
 Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setInputGain(JNIEnv*, jobject, jfloat gain) {
     getEngine().setInputGain(gain);
@@ -57,14 +56,44 @@ Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setOutputGain(JNIEnv*, jobj
 
 JNIEXPORT void JNICALL
 Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setBypass(JNIEnv*, jobject, jboolean bypass) {
-    getEngine().setBypass(bypass != JNI_FALSE);
+    getEngine().setBypass(bypass == JNI_TRUE);
+}
+
+// ==================== SMART VOCAL POLISH ====================
+JNIEXPORT void JNICALL
+Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setSoftVoiceBoost(JNIEnv*, jobject, jfloat amount) {
+    getEngine().setSoftVoiceBoost(amount);
+}
+
+JNIEXPORT void JNICALL
+Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setNoiseGateEnabled(JNIEnv*, jobject, jboolean enabled) {
+    getEngine().setNoiseGateEnabled(enabled == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setNoiseGateThreshold(JNIEnv*, jobject, jfloat db) {
+    getEngine().setNoiseGateThreshold(db);
+}
+
+JNIEXPORT void JNICALL
+Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setDeEsserAmount(JNIEnv*, jobject, jfloat amount) {
+    getEngine().setDeEsserAmount(amount);
+}
+
+JNIEXPORT void JNICALL
+Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setAntiFeedbackEnabled(JNIEnv*, jobject, jboolean enabled) {
+    getEngine().setAntiFeedbackEnabled(enabled == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setVocalShine(JNIEnv*, jobject, jfloat amount) {
+    getEngine().setVocalShine(amount);
 }
 
 // ==================== 3-BAND VOCAL EQ ====================
-
 JNIEXPORT void JNICALL
 Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setEqEnabled(JNIEnv*, jobject, jboolean enabled) {
-    getEngine().setEqEnabled(enabled != JNI_FALSE);
+    getEngine().setEqEnabled(enabled == JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL
@@ -88,10 +117,9 @@ Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setEqHighGain(JNIEnv*, jobj
 }
 
 // ==================== STUDIO VOCAL COMPRESSOR ====================
-
 JNIEXPORT void JNICALL
 Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setCompEnabled(JNIEnv*, jobject, jboolean enabled) {
-    getEngine().setCompEnabled(enabled != JNI_FALSE);
+    getEngine().setCompEnabled(enabled == JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL
@@ -119,11 +147,15 @@ Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setCompMakeup(JNIEnv*, jobj
     getEngine().setCompMakeup(db);
 }
 
-// ==================== DELAY ENGINE A ====================
-
+// ==================== DELAY ENGINE A (ECHO 1) ====================
 JNIEXPORT void JNICALL
 Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setDelayAEnabled(JNIEnv*, jobject, jboolean enabled) {
-    getEngine().setDelayAEnabled(enabled != JNI_FALSE);
+    getEngine().setDelayAEnabled(enabled == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setDelayAMode(JNIEnv*, jobject, jint mode) {
+    getEngine().setDelayAMode(mode);
 }
 
 JNIEXPORT void JNICALL
@@ -151,11 +183,15 @@ Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setDelayAPan(JNIEnv*, jobje
     getEngine().setDelayAPan(pan);
 }
 
-// ==================== DELAY ENGINE B ====================
-
+// ==================== DELAY ENGINE B (ECHO 2) ====================
 JNIEXPORT void JNICALL
 Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setDelayBEnabled(JNIEnv*, jobject, jboolean enabled) {
-    getEngine().setDelayBEnabled(enabled != JNI_FALSE);
+    getEngine().setDelayBEnabled(enabled == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setDelayBMode(JNIEnv*, jobject, jint mode) {
+    getEngine().setDelayBMode(mode);
 }
 
 JNIEXPORT void JNICALL
@@ -183,8 +219,7 @@ Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setDelayBPan(JNIEnv*, jobje
     getEngine().setDelayBPan(pan);
 }
 
-// ==================== BOSS DD-8 MODES & GLOBAL DELAY ====================
-
+// ==================== GLOBAL DELAY, PING-PONG, ORBIT & HOLD ====================
 JNIEXPORT void JNICALL
 Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setDelayMode(JNIEnv*, jobject, jint mode) {
     getEngine().setDelayMode(mode);
@@ -192,17 +227,17 @@ Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setDelayMode(JNIEnv*, jobje
 
 JNIEXPORT void JNICALL
 Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setHoldLoop(JNIEnv*, jobject, jboolean hold) {
-    getEngine().setHoldLoop(hold != JNI_FALSE);
+    getEngine().setHoldLoop(hold == JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL
 Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setDelayBypass(JNIEnv*, jobject, jboolean bypass) {
-    getEngine().setDelayBypass(bypass != JNI_FALSE);
+    getEngine().setDelayBypass(bypass == JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL
 Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setPingPong(JNIEnv*, jobject, jboolean pingPong) {
-    getEngine().setPingPong(pingPong != JNI_FALSE);
+    getEngine().setPingPong(pingPong == JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL
@@ -226,15 +261,19 @@ Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setDelayStereoWidth(JNIEnv*
 }
 
 JNIEXPORT void JNICALL
+Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setOrbitDepth(JNIEnv*, jobject, jfloat depth) {
+    getEngine().setOrbitDepth(depth);
+}
+
+JNIEXPORT void JNICALL
 Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_clearDelayBuffers(JNIEnv*, jobject) {
     getEngine().clearDelayBuffers();
 }
 
 // ==================== STEREO REVERB ====================
-
 JNIEXPORT void JNICALL
 Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_setReverbEnabled(JNIEnv*, jobject, jboolean enabled) {
-    getEngine().setReverbEnabled(enabled != JNI_FALSE);
+    getEngine().setReverbEnabled(enabled == JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL
@@ -277,8 +316,37 @@ Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_clearReverbBuffers(JNIEnv*,
     getEngine().clearReverbBuffers();
 }
 
-// ==================== LIVE METERS ====================
+// ==================== STUDIO 48kHz STEREO WAV RECORDING ====================
+JNIEXPORT jboolean JNICALL
+Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_startRecording(JNIEnv* env, jobject, jstring filePath) {
+    if (filePath == nullptr) {
+        return JNI_FALSE;
+    }
+    const char* chars = env->GetStringUTFChars(filePath, nullptr);
+    if (chars == nullptr) {
+        return JNI_FALSE;
+    }
+    std::string path(chars);
+    env->ReleaseStringUTFChars(filePath, chars);
+    return getEngine().startRecording(path) ? JNI_TRUE : JNI_FALSE;
+}
 
+JNIEXPORT void JNICALL
+Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_stopRecording(JNIEnv*, jobject) {
+    getEngine().stopRecording();
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_isRecording(JNIEnv*, jobject) {
+    return getEngine().isRecording() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_getRecordingDurationMs(JNIEnv*, jobject) {
+    return static_cast<jlong>(getEngine().getRecordingDurationMs());
+}
+
+// ==================== REAL-TIME METERS ====================
 JNIEXPORT jfloat JNICALL
 Java_com_ddm_digitaldelaymax_audio_NativeAudioBridge_getInputPeak(JNIEnv*, jobject) {
     return getEngine().getInputPeak();
