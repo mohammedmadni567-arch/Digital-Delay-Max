@@ -49,7 +49,9 @@ object NativeAudioBridge {
     external fun setDelayBTone(tone: Float)
     external fun setDelayBPan(pan: Float)
 
-    // Global Delay & Ping-Pong Controls
+    // BOSS DD-8 Modes, Hold Loop, Ping-Pong & Global Delay Controls
+    external fun setDelayMode(mode: Int)
+    external fun setHoldLoop(hold: Boolean)
     external fun setDelayBypass(bypass: Boolean)
     external fun setPingPong(pingPong: Boolean)
     external fun setDelayMasterMix(mix: Float)
