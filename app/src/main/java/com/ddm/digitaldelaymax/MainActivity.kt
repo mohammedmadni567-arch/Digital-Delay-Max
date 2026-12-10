@@ -136,12 +136,6 @@ fun DigitalDelayMaxApp(
         )
     }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasMicPermission = granted
-    }
-
     // Keep Screen On Option (Saved & Instant Active)
     var keepScreenOn by remember {
         mutableStateOf(uiPrefs.getBoolean("keep_screen_on", false))
@@ -154,9 +148,11 @@ fun DigitalDelayMaxApp(
 
     // Engine & Master States
     var isRunning by remember { mutableStateOf(false) }
+    var micStatusNote by remember { mutableStateOf<String?>(null) }
+    var pendingAutoStart by remember { mutableStateOf(false) }
     var sampleRate by remember { mutableIntStateOf(48000) }
     var burstFrames by remember { mutableIntStateOf(192) }
-    var inputGain by remember { mutableFloatStateOf(1.15f) }
+    var inputGain by remember { mutableFloatStateOf(1.25f) }
     var outputGain by remember { mutableFloatStateOf(1.05f) }
     var globalBypass by remember { mutableStateOf(false) }
     var controlsLocked by remember { mutableStateOf(false) }
@@ -272,11 +268,8 @@ fun DigitalDelayMaxApp(
         }
     }
 
-    // Bottom Dock Tab (100% Photo-Matched):
-    // 0 = लाइव माइक (Main Pedal), 1 = फ़ाइल इको, 2 = प्रीसेट, 3 = इक्वलाइज़र, 4 = सेटिंग
+    // Bottom Dock Tab: 0 = लाइव माइक (Full Screen Pedal + Direct Mic Toggle), 1 = फ़ाइल इको, 2 = प्रीसेट, 3 = इक्वलाइज़र, 4 = सेटिंग
     var activeDockTab by remember { mutableIntStateOf(0) }
-    var showGuideDialog by remember { mutableStateOf(false) }
-    var showModeTipsDialog by remember { mutableStateOf(false) }
     var showBrandDialog by remember { mutableStateOf(false) }
 
     // Footswitch Hardware Handler
@@ -334,6 +327,63 @@ fun DigitalDelayMaxApp(
         NativeAudioBridge.setReverbLowCut(reverbLowCutHz)
         NativeAudioBridge.setReverbWidth(reverbWidth)
         NativeAudioBridge.setReverbMix(reverbMix)
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasMicPermission = granted
+        if (granted) {
+            micStatusNote = null
+            pendingAutoStart = true
+        } else {
+            micStatusNote = "माइक अनुमति (Permission) बंद है"
+            pendingAutoStart = false
+        }
+    }
+
+    fun startOrRestartAudioEngine() {
+        val grantedNow = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        hasMicPermission = grantedNow
+
+        if (!grantedNow) {
+            micStatusNote = "माइक की अनुमति दें..."
+            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+
+        val started = NativeAudioBridge.startEngine(0, selectedInputDeviceId, selectedOutputDeviceId)
+        if (started) {
+            isRunning = true
+            micStatusNote = null
+            sampleRate = NativeAudioBridge.getActualSampleRate()
+            burstFrames = NativeAudioBridge.getFramesPerBurst()
+            syncAllParametersToNative()
+        } else {
+            isRunning = false
+            micStatusNote = "माइक शुरू नहीं हुआ — दूसरा ऐप बंद करें या सेटिंग जांचें"
+        }
+    }
+
+    fun toggleLiveMic() {
+        if (!isRunning) {
+            startOrRestartAudioEngine()
+        } else {
+            NativeAudioBridge.stopEngine()
+            isRunning = false
+            micStatusNote = null
+        }
+    }
+
+    // Automatically start engine immediately once user taps Allow on Mic Permission popup
+    LaunchedEffect(pendingAutoStart) {
+        if (pendingAutoStart) {
+            pendingAutoStart = false
+            startOrRestartAudioEngine()
+        }
     }
 
     fun applyPreset(preset: DdmPreset) {
@@ -403,20 +453,6 @@ fun DigitalDelayMaxApp(
         }
     }
 
-    fun startOrRestartAudioEngine() {
-        if (!hasMicPermission) {
-            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            return
-        }
-        if (NativeAudioBridge.startEngine(0, selectedInputDeviceId, selectedOutputDeviceId)) {
-            isRunning = true
-            sampleRate = NativeAudioBridge.getActualSampleRate()
-            burstFrames = NativeAudioBridge.getFramesPerBurst()
-            syncAllParametersToNative()
-        }
-    }
-
-    // Flash effect for Black Stomp Tap Tempo Pad
     LaunchedEffect(tapBlinkTrigger) {
         if (tapBlinkTrigger > 0) {
             isTapFlashing = true
@@ -425,7 +461,6 @@ fun DigitalDelayMaxApp(
         }
     }
 
-    // Register hardware Bluetooth/USB footswitch handler
     LaunchedEffect(allPresets, activePresetId, globalBypass, controlsLocked, delayBEnabled) {
         registerKeyDispatcher { keyCode, event ->
             val action = footswitchHandler.handleKeyDown(keyCode, event) { _, _ ->
@@ -462,7 +497,6 @@ fun DigitalDelayMaxApp(
         }
     }
 
-    // Live meter polling (UI thread only)
     LaunchedEffect(isRunning) {
         while (isRunning) {
             inputPeak = NativeAudioBridge.getInputPeak()
@@ -503,1342 +537,1339 @@ fun DigitalDelayMaxApp(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.SpaceBetween
+                .padding(horizontal = 5.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // ==================== MAIN CONTENT AREA ====================
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (activeDockTab == 0) {
-                    // ==================== 100% PHOTO-EXACT DDM BOSS DD-8 PEDAL ====================
+            if (activeDockTab == 0) {
+                // ==================== FULL-SCREEN DDM BOSS DD-8 PEDAL ====================
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .shadow(14.dp, RoundedCornerShape(22.dp))
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Brush.verticalGradient(listOf(pedalCreamTop, pedalCreamBottom)))
+                        .border(2.dp, Color(0xFFD5CCB6), RoundedCornerShape(22.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // --- TOP MATTE BLACK KNOB PANEL ---
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .shadow(14.dp, RoundedCornerShape(24.dp))
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(Brush.verticalGradient(listOf(pedalCreamTop, pedalCreamBottom)))
-                            .border(2.dp, Color(0xFFD5CCB6), RoundedCornerShape(24.dp))
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Brush.verticalGradient(listOf(darkFaceplateTop, darkFaceplateBottom)))
+                            .border(1.5.dp, Color(0xFF0A0B0E), RoundedCornerShape(16.dp))
+                            .padding(horizontal = 9.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        // --- TOP MATTE BLACK KNOB PANEL ---
-                        Column(
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1.35f),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                SegmentedLedRow(label = "इन", level = inputPeak, isClipping = false)
+                                SegmentedLedRow(label = "आउट", level = outputPeak, isClipping = isClipping)
+                            }
+
+                            Column(
+                                modifier = Modifier.weight(0.65f),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = "जाँच",
+                                    color = Color(0xFFE5E7EB),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.height(3.dp))
+                                val checkLedLit = (isRunning && !globalBypass) || isTapFlashing
+                                GlowingLed(
+                                    isOn = checkLedLit,
+                                    onColor = if (isTapFlashing) amberGold else ledRed,
+                                    size = 19.dp
+                                )
+                            }
+
+                            Column(
+                                modifier = Modifier.weight(1.25f),
+                                horizontalAlignment = Alignment.End
+                            ) {
+                                Text(
+                                    text = "DD-8 मोड",
+                                    color = Color(0xFF9CA3AF),
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = currentDd8Mode.code,
+                                    color = cyanText,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Text(
+                                    text = currentDd8Mode.hindiName,
+                                    color = Color(0xFFD1D5DB),
+                                    fontSize = 9.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        // 4 Blue Hardware Rotary Knobs Row
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            PedalBlueKnob(
+                                modifier = Modifier.weight(0.86f),
+                                title = "इको लेवल",
+                                value = delayMasterMix,
+                                valueLabel = String.format(Locale.US, "%.1f", delayMasterMix * 10f),
+                                locked = controlsLocked,
+                                onValueChange = { v ->
+                                    delayMasterMix = v
+                                    delayAMix = (0.55f + v * 0.45f).coerceIn(0f, 1f)
+                                    NativeAudioBridge.setDelayMasterMix(v)
+                                    NativeAudioBridge.setDelayAMix(delayAMix)
+                                }
+                            )
+
+                            PedalBlueKnob(
+                                modifier = Modifier.weight(0.86f),
+                                title = "फ़ीडबैक",
+                                value = (delayAFeedback / 0.95f).coerceIn(0f, 1f),
+                                valueLabel = String.format(Locale.US, "%.1f", (delayAFeedback / 0.95f) * 10f),
+                                locked = controlsLocked,
+                                onValueChange = { v ->
+                                    delayAFeedback = (v * 0.95f).coerceIn(0f, 0.95f)
+                                    NativeAudioBridge.setDelayAFeedback(delayAFeedback)
+                                    if (delayBEnabled) {
+                                        delayBFeedback = (delayAFeedback * 0.78f).coerceIn(0f, 0.92f)
+                                        NativeAudioBridge.setDelayBFeedback(delayBFeedback)
+                                    }
+                                }
+                            )
+
+                            val timeNorm = delayMsToNormalized(delayATimeMs, isLoopMode)
+                            PedalBlueKnob(
+                                modifier = Modifier.weight(0.86f),
+                                title = "टाइम",
+                                value = timeNorm,
+                                valueLabel = "${delayATimeMs.roundToInt()}ms",
+                                locked = controlsLocked,
+                                onValueChange = { v ->
+                                    val newMs = normalizedToDelayMs(v, isLoopMode)
+                                    delayATimeMs = newMs
+                                    tapState = tapManager.setManualDelayMs(newMs.coerceIn(20f, 3200f))
+                                    NativeAudioBridge.setDelayATimeMs(newMs)
+                                    if (delayBEnabled) {
+                                        delayBTimeMs = (newMs * 1.5f).coerceAtMost(3200f)
+                                        NativeAudioBridge.setDelayBTimeMs(delayBTimeMs)
+                                    }
+                                }
+                            )
+
+                            Dd8ModeDialKnob(
+                                modifier = Modifier.weight(1.42f),
+                                currentModeIndex = delayMode,
+                                locked = controlsLocked,
+                                onModeChanged = { newIdx ->
+                                    delayMode = newIdx
+                                    NativeAudioBridge.setDelayMode(newIdx)
+                                    if (newIdx == Dd8Mode.PLUS_RV.index && !reverbEnabled) {
+                                        reverbEnabled = true
+                                        NativeAudioBridge.setReverbEnabled(true)
+                                    }
+                                }
+                            )
+                        }
+
+                        // Status + Quick Tappable Keep-Screen-On Badge inside dark faceplate
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Brush.verticalGradient(listOf(darkFaceplateTop, darkFaceplateBottom)))
-                                .border(1.5.dp, Color(0xFF0A0B0E), RoundedCornerShape(16.dp))
-                                .padding(horizontal = 8.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                .padding(horizontal = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // Top Row: IN/OUT LED Meters | जाँच CHECK LED | Active DD-8 Mode Readout
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                // IN & OUT Segmented LED Bars
-                                Column(
-                                    modifier = Modifier.weight(1.25f),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    SegmentedLedRow(label = "इन", level = inputPeak, isClipping = false)
-                                    SegmentedLedRow(label = "आउट", level = outputPeak, isClipping = isClipping)
-                                }
+                            Text(
+                                text = micStatusNote
+                                    ?: if (isRunning) "लाइव माइक चालू • $sampleRate Hz" else "नीचे 'लाइव माइक' या 'रिकॉर्ड' दबाकर चालू करें",
+                                color = if (micStatusNote != null) Color(0xFFF87171) else if (isRunning) ledGreen else Color(0xFFC7CDD6),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
 
-                                // Center जाँच (CHECK) LED
-                                Column(
-                                    modifier = Modifier.weight(0.75f),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Text(
-                                        text = "जाँच",
-                                        color = Color(0xFFE5E7EB),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Spacer(modifier = Modifier.height(3.dp))
-                                    val checkLedLit = (isRunning && !globalBypass) || isTapFlashing
-                                    GlowingLed(
-                                        isOn = checkLedLit,
-                                        onColor = if (isTapFlashing) amberGold else ledRed,
-                                        size = 18.dp
-                                    )
-                                }
+                            Spacer(modifier = Modifier.width(6.dp))
 
-                                // Right Active DD-8 Mode Display
-                                Column(
-                                    modifier = Modifier.weight(1.25f),
-                                    horizontalAlignment = Alignment.End
-                                ) {
-                                    Text(
-                                        text = "DD-8 मोड",
-                                        color = Color(0xFF9CA3AF),
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = currentDd8Mode.code,
-                                        color = cyanText,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                    Text(
-                                        text = currentDd8Mode.hindiName,
-                                        color = Color(0xFFD1D5DB),
-                                        fontSize = 9.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-
-                            // 4 Blue Hardware Rotary Knobs Row (All 11 BOSS DD-8 modes written around 4th knob!)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                // Knob 1: इको लेवल (Echo Level)
-                                PedalBlueKnob(
-                                    modifier = Modifier.weight(0.86f),
-                                    title = "इको लेवल",
-                                    value = delayMasterMix,
-                                    valueLabel = String.format(Locale.US, "%.1f", delayMasterMix * 10f),
-                                    locked = controlsLocked,
-                                    onValueChange = { v ->
-                                        delayMasterMix = v
-                                        delayAMix = (0.55f + v * 0.45f).coerceIn(0f, 1f)
-                                        NativeAudioBridge.setDelayMasterMix(v)
-                                        NativeAudioBridge.setDelayAMix(delayAMix)
-                                    }
-                                )
-
-                                // Knob 2: फ़ीडबैक (Feedback)
-                                PedalBlueKnob(
-                                    modifier = Modifier.weight(0.86f),
-                                    title = "फ़ीडबैक",
-                                    value = (delayAFeedback / 0.95f).coerceIn(0f, 1f),
-                                    valueLabel = String.format(Locale.US, "%.1f", (delayAFeedback / 0.95f) * 10f),
-                                    locked = controlsLocked,
-                                    onValueChange = { v ->
-                                        delayAFeedback = (v * 0.95f).coerceIn(0f, 0.95f)
-                                        NativeAudioBridge.setDelayAFeedback(delayAFeedback)
-                                        if (delayBEnabled) {
-                                            delayBFeedback = (delayAFeedback * 0.78f).coerceIn(0f, 0.92f)
-                                            NativeAudioBridge.setDelayBFeedback(delayBFeedback)
-                                        }
-                                    }
-                                )
-
-                                // Knob 3: टाइम (Time)
-                                val timeNorm = delayMsToNormalized(delayATimeMs, isLoopMode)
-                                PedalBlueKnob(
-                                    modifier = Modifier.weight(0.86f),
-                                    title = "टाइम",
-                                    value = timeNorm,
-                                    valueLabel = "${delayATimeMs.roundToInt()}ms",
-                                    locked = controlsLocked,
-                                    onValueChange = { v ->
-                                        val newMs = normalizedToDelayMs(v, isLoopMode)
-                                        delayATimeMs = newMs
-                                        tapState = tapManager.setManualDelayMs(newMs.coerceIn(20f, 3200f))
-                                        NativeAudioBridge.setDelayATimeMs(newMs)
-                                        if (delayBEnabled) {
-                                            delayBTimeMs = (newMs * 1.5f).coerceAtMost(3200f)
-                                            NativeAudioBridge.setDelayBTimeMs(delayBTimeMs)
-                                        }
-                                    }
-                                )
-
-                                // Knob 4: Authentic BOSS DD-8 11-Mode Rotary Dial with all 11 modes around it
-                                Dd8ModeDialKnob(
-                                    modifier = Modifier.weight(1.42f),
-                                    currentModeIndex = delayMode,
-                                    locked = controlsLocked,
-                                    onModeChanged = { newIdx ->
-                                        delayMode = newIdx
-                                        NativeAudioBridge.setDelayMode(newIdx)
-                                        if (newIdx == Dd8Mode.PLUS_RV.index && !reverbEnabled) {
-                                            reverbEnabled = true
-                                            NativeAudioBridge.setReverbEnabled(true)
-                                        }
-                                    }
-                                )
-                            }
-
-                            // Bottom helper caption inside dark faceplate
-                            Row(
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 2.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.Bottom
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (keepScreenOn) Color(0xFF92400E) else Color(0xFF262A32))
+                                    .border(
+                                        1.dp,
+                                        if (keepScreenOn) amberGold else Color(0xFF3E4451),
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { keepScreenOn = !keepScreenOn }
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
                             ) {
-                                Column {
-                                    Text(
-                                        text = "ब्लैक पैड: टैप से टेम्पो सेट करें",
-                                        color = Color(0xFFC7CDD6),
-                                        fontSize = 9.5.sp
-                                    )
-                                    Text(
-                                        text = "होल्ड: इको लूप • 4th नॉब से मोड चुनें",
-                                        color = Color(0xFF9CA3AF),
-                                        fontSize = 9.5.sp
-                                    )
-                                }
                                 Text(
-                                    text = if (keepScreenOn) "☀ स्क्रीन: ON" else "स्क्रीन: AUTO",
-                                    color = if (keepScreenOn) amberGold else Color(0xFF9CA3AF),
+                                    text = if (keepScreenOn) "☀ स्क्रीन: ON" else "☀ स्क्रीन: OFF",
+                                    color = if (keepScreenOn) Color.White else Color(0xFFD1D5DB),
                                     fontSize = 9.5.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
                         }
-
-                        // --- MIDDLE CREAM CONTROLS (RECORD, PING-PONG, BYPASS, HOLD LOOP) ---
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            // Row 1: रिकॉर्ड (लाइव माइक) | [🔴] | [L ↔ R] | पिंग-पोंग
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "रिकॉर्ड",
-                                        color = royalBlue,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                    Text(
-                                        text = if (isRunning) "(माइक चालू)" else "(लाइव माइक)",
-                                        color = if (isRunning) Color(0xFF15803D) else royalBlue,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-
-                                // Live Mic Start/Stop Blue 3D Button
-                                Pedal3DBlueButton(
-                                    modifier = Modifier
-                                        .width(66.dp)
-                                        .height(38.dp),
-                                    isActive = isRunning,
-                                    activeGradient = listOf(Color(0xFF2563EB), Color(0xFF1D4ED8)),
-                                    onClick = {
-                                        if (!isRunning) {
-                                            startOrRestartAudioEngine()
-                                        } else {
-                                            NativeAudioBridge.stopEngine()
-                                            isRunning = false
-                                        }
-                                    }
-                                ) {
-                                    GlowingLed(
-                                        isOn = true,
-                                        onColor = if (isRunning) ledGreen else ledRed,
-                                        size = 13.dp
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.width(12.dp))
-
-                                // Ping-Pong L <-> R Blue 3D Button
-                                Pedal3DBlueButton(
-                                    modifier = Modifier
-                                        .width(66.dp)
-                                        .height(38.dp),
-                                    isActive = pingPong,
-                                    activeGradient = listOf(Color(0xFF2563EB), Color(0xFF1E40AF)),
-                                    onClick = {
-                                        pingPong = !pingPong
-                                        NativeAudioBridge.setPingPong(pingPong)
-                                    }
-                                ) {
-                                    Text(
-                                        text = "L ↔ R",
-                                        color = Color.White,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    horizontalAlignment = Alignment.End
-                                ) {
-                                    Text(
-                                        text = "पिंग-पोंग",
-                                        color = royalBlue,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                    Text(
-                                        text = if (pingPong) "(चालू)" else "(बंद)",
-                                        color = if (pingPong) Color(0xFF15803D) else royalBlue,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-
-                            // Row 2: बाईपास (Swapped here) | [बाईपास] | [लूप] | होल्ड (इको लूप)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "बाईपास",
-                                        color = royalBlue,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                    Text(
-                                        text = if (globalBypass) "(इको बंद)" else "(इको चालू)",
-                                        color = if (globalBypass) Color(0xFFB91C1C) else Color(0xFF15803D),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-
-                                // BYPASS Button
-                                Pedal3DBlueButton(
-                                    modifier = Modifier
-                                        .width(66.dp)
-                                        .height(38.dp),
-                                    isActive = !globalBypass,
-                                    activeGradient = if (globalBypass) {
-                                        listOf(Color(0xFFDC2626), Color(0xFF991B1B))
-                                    } else {
-                                        listOf(Color(0xFF3378F6), Color(0xFF1E40AF))
-                                    },
-                                    onClick = {
-                                        globalBypass = !globalBypass
-                                        NativeAudioBridge.setBypass(globalBypass)
-                                    }
-                                ) {
-                                    Text(
-                                        text = "बाईपास",
-                                        color = Color.White,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.width(12.dp))
-
-                                // HOLD / ECHO LOOP Button
-                                Pedal3DBlueButton(
-                                    modifier = Modifier
-                                        .width(66.dp)
-                                        .height(38.dp),
-                                    isActive = holdLoop,
-                                    activeGradient = if (holdLoop) {
-                                        listOf(Color(0xFF16A34A), Color(0xFF15803D))
-                                    } else {
-                                        listOf(Color(0xFF3378F6), Color(0xFF1E40AF))
-                                    },
-                                    onClick = {
-                                        holdLoop = !holdLoop
-                                        NativeAudioBridge.setHoldLoop(holdLoop)
-                                    }
-                                ) {
-                                    Text(
-                                        text = "लूप",
-                                        color = Color.White,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    horizontalAlignment = Alignment.End
-                                ) {
-                                    Text(
-                                        text = "होल्ड",
-                                        color = royalBlue,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                    Text(
-                                        text = if (holdLoop) "(लूप चालू)" else "(इको लूप)",
-                                        color = if (holdLoop) Color(0xFF15803D) else royalBlue,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-
-                            // SINGLE / DUAL Pill Toggle
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(36.dp)
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(Color(0xFFDCD6C3))
-                                    .border(1.dp, Color(0xFFC5BDA8), RoundedCornerShape(18.dp))
-                                    .padding(3.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight()
-                                        .clip(RoundedCornerShape(15.dp))
-                                        .background(
-                                            if (!delayBEnabled) {
-                                                Brush.horizontalGradient(listOf(brightBlue, royalBlue))
-                                            } else {
-                                                Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
-                                            }
-                                        )
-                                        .clickable {
-                                            delayBEnabled = false
-                                            NativeAudioBridge.setDelayBEnabled(false)
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "सिंगल",
-                                        color = if (!delayBEnabled) Color.White else royalBlue,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight()
-                                        .clip(RoundedCornerShape(15.dp))
-                                        .background(
-                                            if (delayBEnabled) {
-                                                Brush.horizontalGradient(listOf(brightBlue, royalBlue))
-                                            } else {
-                                                Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
-                                            }
-                                        )
-                                        .clickable {
-                                            delayBEnabled = true
-                                            delayBTimeMs = (delayATimeMs * 1.5f).coerceAtMost(3200f)
-                                            NativeAudioBridge.setDelayBEnabled(true)
-                                            NativeAudioBridge.setDelayBTimeMs(delayBTimeMs)
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "ड्यूल",
-                                        color = if (delayBEnabled) Color.White else royalBlue,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-                            }
-                        }
-
-                        // --- BRANDING: Digital Delay | @madni | [🔒] | MAX ---
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = "Digital Delay",
-                                color = royalBlue,
-                                fontSize = 31.sp,
-                                fontWeight = FontWeight.Medium,
-                                letterSpacing = 0.5.sp
-                            )
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 2.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "@madni",
-                                    color = royalBlue,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-
-                                // Lock Knobs & Tempo Blue Pill
-                                Box(
-                                    modifier = Modifier
-                                        .width(52.dp)
-                                        .height(26.dp)
-                                        .shadow(4.dp, RoundedCornerShape(13.dp))
-                                        .clip(RoundedCornerShape(13.dp))
-                                        .background(
-                                            if (controlsLocked) {
-                                                Brush.verticalGradient(listOf(amberGold, Color(0xFFD97706)))
-                                            } else {
-                                                Brush.verticalGradient(listOf(brightBlue, royalBlue))
-                                            }
-                                        )
-                                        .clickable {
-                                            controlsLocked = !controlsLocked
-                                            tapState = tapManager.toggleLock()
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    LockCanvasIcon(
-                                        isLocked = controlsLocked,
-                                        color = if (controlsLocked) Color.Black else Color.White,
-                                        size = 14.dp
-                                    )
-                                }
-
-                                Text(
-                                    text = "MAX",
-                                    color = royalBlue,
-                                    fontSize = 23.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    letterSpacing = 1.5.sp
-                                )
-                            }
-                        }
-
-                        // --- BOTTOM LARGE BLACK STOMP PAD = FULL TAP TEMPO PAD ---
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(166.dp)
-                                .shadow(8.dp, RoundedCornerShape(14.dp))
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(
-                                    Brush.verticalGradient(
-                                        if (isTapFlashing) {
-                                            listOf(Color(0xFF333942), Color(0xFF1F2329))
-                                        } else {
-                                            listOf(Color(0xFF282B30), Color(0xFF15171A))
-                                        }
-                                    )
-                                )
-                                .border(
-                                    width = 2.dp,
-                                    color = if (isTapFlashing) cyanText else Color(0xFF101215),
-                                    shape = RoundedCornerShape(14.dp)
-                                )
-                                .clickable { triggerTapTempo() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "DDM",
-                                    color = Color(0xFF3A3F47),
-                                    fontSize = 44.sp,
-                                    fontWeight = FontWeight.Black,
-                                    letterSpacing = 3.sp
-                                )
-                                Text(
-                                    text = "DIGITAL DELAY MAX",
-                                    color = Color(0xFF454B54),
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    letterSpacing = 1.2.sp
-                                )
-
-                                Spacer(modifier = Modifier.height(6.dp))
-
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(Color(0xFF101215))
-                                        .border(1.dp, Color(0xFF2E333B), RoundedCornerShape(16.dp))
-                                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    GlowingLed(
-                                        isOn = isTapFlashing || !controlsLocked,
-                                        onColor = if (isTapFlashing) amberGold else ledRed,
-                                        size = 11.dp
-                                    )
-                                    Text(
-                                        text = if (controlsLocked) {
-                                            "टेम्पो लॉक • ${tapState.bpm} BPM"
-                                        } else {
-                                            "टैप टेम्पो • ${tapState.bpm} BPM (${delayATimeMs.roundToInt()}ms)"
-                                        },
-                                        color = Color(0xFFE5E7EB),
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
                     }
-                } else if (activeDockTab == 1) {
-                    // ==================== DOCK TAB 2: फ़ाइल इको (AUDIO FILE & DUAL ECHO CONTROLS) ====================
+
+                    // --- MIDDLE CREAM CONTROLS (RECORD, PING-PONG, BYPASS, HOLD LOOP) ---
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(darkCard)
-                            .padding(14.dp),
+                            .padding(horizontal = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        // Row 1: रिकॉर्ड (लाइव माइक) | [🔴/🟢] | [L ↔ R] | पिंग-पोंग
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "फ़ाइल इको और ड्यूल डिले",
-                                    color = Color.White,
-                                    fontSize = 16.sp,
+                                    text = "रिकॉर्ड",
+                                    color = royalBlue,
+                                    fontSize = 15.sp,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                                 Text(
-                                    text = "ऑडियो फ़ाइल प्लेयर और DD-8 टोन कंट्रोल",
-                                    color = cyanText,
-                                    fontSize = 11.sp
+                                    text = if (isRunning) "(माइक चालू)" else "(लाइव माइक)",
+                                    color = if (isRunning) Color(0xFF15803D) else royalBlue,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
-                            OutlinedButton(
-                                onClick = {
-                                    holdLoop = false
-                                    NativeAudioBridge.setHoldLoop(false)
-                                    NativeAudioBridge.clearDelayBuffers()
-                                    NativeAudioBridge.clearReverbBuffers()
-                                },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                shape = RoundedCornerShape(8.dp)
+
+                            Pedal3DBlueButton(
+                                modifier = Modifier
+                                    .width(72.dp)
+                                    .height(42.dp),
+                                isActive = isRunning,
+                                activeGradient = listOf(Color(0xFF16A34A), Color(0xFF15803D)),
+                                onClick = { toggleLiveMic() }
                             ) {
-                                Text("किल इको", color = Color(0xFFF87171), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                GlowingLed(
+                                    isOn = true,
+                                    onColor = if (isRunning) Color(0xFF86EFAC) else ledRed,
+                                    size = 14.dp
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(12.dp))
+
+                            Pedal3DBlueButton(
+                                modifier = Modifier
+                                    .width(72.dp)
+                                    .height(42.dp),
+                                isActive = pingPong,
+                                activeGradient = listOf(Color(0xFF2563EB), Color(0xFF1E40AF)),
+                                onClick = {
+                                    pingPong = !pingPong
+                                    NativeAudioBridge.setPingPong(pingPong)
+                                }
+                            ) {
+                                Text(
+                                    text = "L ↔ R",
+                                    color = Color.White,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                horizontalAlignment = Alignment.End
+                            ) {
+                                Text(
+                                    text = "पिंग-पोंग",
+                                    color = royalBlue,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Text(
+                                    text = if (pingPong) "(चालू)" else "(बंद)",
+                                    color = if (pingPong) Color(0xFF15803D) else royalBlue,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
 
-                        // Audio File Selector Card
-                        Column(
+                        // Row 2: बाईपास | [बाईपास] | [लूप] | होल्ड (इको लूप)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "बाईपास",
+                                    color = royalBlue,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Text(
+                                    text = if (globalBypass) "(इको बंद)" else "(इको चालू)",
+                                    color = if (globalBypass) Color(0xFFB91C1C) else Color(0xFF15803D),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+
+                            Pedal3DBlueButton(
+                                modifier = Modifier
+                                    .width(72.dp)
+                                    .height(42.dp),
+                                isActive = !globalBypass,
+                                activeGradient = if (globalBypass) {
+                                    listOf(Color(0xFFDC2626), Color(0xFF991B1B))
+                                } else {
+                                    listOf(Color(0xFF3378F6), Color(0xFF1E40AF))
+                                },
+                                onClick = {
+                                    globalBypass = !globalBypass
+                                    NativeAudioBridge.setBypass(globalBypass)
+                                }
+                            ) {
+                                Text(
+                                    text = "बाईपास",
+                                    color = Color.White,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(12.dp))
+
+                            Pedal3DBlueButton(
+                                modifier = Modifier
+                                    .width(72.dp)
+                                    .height(42.dp),
+                                isActive = holdLoop,
+                                activeGradient = if (holdLoop) {
+                                    listOf(Color(0xFF16A34A), Color(0xFF15803D))
+                                } else {
+                                    listOf(Color(0xFF3378F6), Color(0xFF1E40AF))
+                                },
+                                onClick = {
+                                    holdLoop = !holdLoop
+                                    NativeAudioBridge.setHoldLoop(holdLoop)
+                                }
+                            ) {
+                                Text(
+                                    text = "लूप",
+                                    color = Color.White,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                horizontalAlignment = Alignment.End
+                            ) {
+                                Text(
+                                    text = "होल्ड",
+                                    color = royalBlue,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Text(
+                                    text = if (holdLoop) "(लूप चालू)" else "(इको लूप)",
+                                    color = if (holdLoop) Color(0xFF15803D) else royalBlue,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        // SINGLE / DUAL Pill Toggle
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF262B34))
-                                .padding(12.dp),
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Color(0xFFDCD6C3))
+                                .border(1.dp, Color(0xFFC5BDA8), RoundedCornerShape(20.dp))
+                                .padding(3.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(17.dp))
+                                    .background(
+                                        if (!delayBEnabled) {
+                                            Brush.horizontalGradient(listOf(brightBlue, royalBlue))
+                                        } else {
+                                            Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+                                        }
+                                    )
+                                    .clickable {
+                                        delayBEnabled = false
+                                        NativeAudioBridge.setDelayBEnabled(false)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "सिंगल",
+                                    color = if (!delayBEnabled) Color.White else royalBlue,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(17.dp))
+                                    .background(
+                                        if (delayBEnabled) {
+                                            Brush.horizontalGradient(listOf(brightBlue, royalBlue))
+                                        } else {
+                                            Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+                                        }
+                                    )
+                                    .clickable {
+                                        delayBEnabled = true
+                                        delayBTimeMs = (delayATimeMs * 1.5f).coerceAtMost(3200f)
+                                        NativeAudioBridge.setDelayBEnabled(true)
+                                        NativeAudioBridge.setDelayBTimeMs(delayBTimeMs)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "ड्यूल",
+                                    color = if (delayBEnabled) Color.White else royalBlue,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
+                    }
+
+                    // --- BRANDING: Digital Delay | @madni | [🔒] | MAX ---
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "Digital Delay",
+                            color = royalBlue,
+                            fontSize = 33.sp,
+                            fontWeight = FontWeight.Medium,
+                            letterSpacing = 0.5.sp
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "@madni",
+                                color = royalBlue,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.clickable { showBrandDialog = true }
+                            )
+
+                            Box(
+                                modifier = Modifier
+                                    .width(56.dp)
+                                    .height(28.dp)
+                                    .shadow(4.dp, RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(
+                                        if (controlsLocked) {
+                                            Brush.verticalGradient(listOf(amberGold, Color(0xFFD97706)))
+                                        } else {
+                                            Brush.verticalGradient(listOf(brightBlue, royalBlue))
+                                        }
+                                    )
+                                    .clickable {
+                                        controlsLocked = !controlsLocked
+                                        tapState = tapManager.toggleLock()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                LockCanvasIcon(
+                                    isLocked = controlsLocked,
+                                    color = if (controlsLocked) Color.Black else Color.White,
+                                    size = 15.dp
+                                )
+                            }
+
+                            Text(
+                                text = "MAX",
+                                color = royalBlue,
+                                fontSize = 25.sp,
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = 1.5.sp
+                            )
+                        }
+                    }
+
+                    // --- BOTTOM EXPANDED BLACK STOMP PAD = FULL TAP TEMPO PAD ---
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .shadow(8.dp, RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(
+                                Brush.verticalGradient(
+                                    if (isTapFlashing) {
+                                        listOf(Color(0xFF333942), Color(0xFF1F2329))
+                                    } else {
+                                        listOf(Color(0xFF282B30), Color(0xFF15171A))
+                                    }
+                                )
+                            )
+                            .border(
+                                width = 2.dp,
+                                color = if (isTapFlashing) cyanText else Color(0xFF101215),
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            .clickable { triggerTapTempo() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "फ़ोन से ऑडियो फ़ाइल चुनें (MP3 / WAV / M4A)",
-                                color = Color(0xFFE5E7EB),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
+                                text = "DDM",
+                                color = Color(0xFF3A3F47),
+                                fontSize = 48.sp,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 3.sp
                             )
                             Text(
-                                text = selectedFileName,
-                                color = amberGold,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = "DIGITAL DELAY MAX",
+                                color = Color(0xFF454B54),
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 1.2.sp
                             )
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(Color(0xFF101215))
+                                    .border(1.dp, Color(0xFF2E333B), RoundedCornerShape(18.dp))
+                                    .padding(horizontal = 16.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                GlowingLed(
+                                    isOn = isTapFlashing || !controlsLocked,
+                                    onColor = if (isTapFlashing) amberGold else ledRed,
+                                    size = 12.dp
+                                )
+                                Text(
+                                    text = if (controlsLocked) {
+                                        "टेम्पो लॉक • ${tapState.bpm} BPM"
+                                    } else {
+                                        "टैप टेम्पो • ${tapState.bpm} BPM (${delayATimeMs.roundToInt()}ms)"
+                                    },
+                                    color = Color(0xFFE5E7EB),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                // ==================== OTHER 4 SCROLLABLE TABS ====================
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (activeDockTab == 1) {
+                        // DOCK TAB 2: फ़ाइल इको
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(darkCard)
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
+                                    Text(
+                                        text = "फ़ाइल इको और ड्यूल डिले",
+                                        color = Color.White,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                    Text(
+                                        text = "ऑडियो फ़ाइल प्लेयर और DD-8 टोन कंट्रोल",
+                                        color = cyanText,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        holdLoop = false
+                                        NativeAudioBridge.setHoldLoop(false)
+                                        NativeAudioBridge.clearDelayBuffers()
+                                        NativeAudioBridge.clearReverbBuffers()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text("किल इको", color = Color(0xFFF87171), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFF262B34))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "फ़ोन से ऑडियो फ़ाइल चुनें (MP3 / WAV / M4A)",
+                                    color = Color(0xFFE5E7EB),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = selectedFileName,
+                                    color = amberGold,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = { filePickerLauncher.launch(arrayOf("audio/*")) },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(8.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = brightBlue)
+                                    ) {
+                                        Text("फ़ाइल चुनें", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+
+                                    Button(
+                                        onClick = {
+                                            val uri = selectedFileUri ?: return@Button
+                                            if (isFilePlaying) {
+                                                try {
+                                                    mediaPlayer?.pause()
+                                                } catch (_: Exception) {
+                                                }
+                                                isFilePlaying = false
+                                            } else {
+                                                try {
+                                                    if (mediaPlayer == null) {
+                                                        mediaPlayer = MediaPlayer().apply {
+                                                            setDataSource(context, uri)
+                                                            prepare()
+                                                            setOnCompletionListener {
+                                                                isFilePlaying = false
+                                                            }
+                                                        }
+                                                    }
+                                                    mediaPlayer?.start()
+                                                    isFilePlaying = true
+                                                } catch (_: Exception) {
+                                                    isFilePlaying = false
+                                                }
+                                            }
+                                        },
+                                        enabled = selectedFileUri != null,
+                                        modifier = Modifier.weight(0.9f),
+                                        shape = RoundedCornerShape(8.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (isFilePlaying) amberGold else ledGreen
+                                        )
+                                    ) {
+                                        Text(
+                                            text = if (isFilePlaying) "रोकें" else "चलाएं",
+                                            color = Color.Black,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+
+                                    OutlinedButton(
+                                        onClick = {
+                                            try {
+                                                mediaPlayer?.stop()
+                                                mediaPlayer?.release()
+                                            } catch (_: Exception) {
+                                            }
+                                            mediaPlayer = null
+                                            isFilePlaying = false
+                                        },
+                                        enabled = selectedFileUri != null,
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text("बंद", color = Color(0xFFF87171), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+
+                            SimpleDivider()
+
+                            Text(
+                                text = "DD-8 इको क्लैरिटी और ड्यूल डिले B",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+
+                            ParameterSlider(
+                                label = "इको क्लैरिटी / टोन (Warm ↔ Full Crystal): ${(delayATone * 100).roundToInt()}%",
+                                value = delayATone,
+                                range = 0f..1f,
+                                accentColor = cyanText,
+                                onValueChange = {
+                                    delayATone = it
+                                    NativeAudioBridge.setDelayATone(it)
+                                }
+                            )
+
+                            ParameterSlider(
+                                label = "स्टीरियो चौड़ाई (Stereo Width): ${(delayStereoWidth * 100).roundToInt()}%",
+                                value = delayStereoWidth,
+                                range = 0f..1.5f,
+                                accentColor = brightBlue,
+                                onValueChange = {
+                                    delayStereoWidth = it
+                                    NativeAudioBridge.setDelayStereoWidth(it)
+                                }
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("ड्यूल डिले B (दूसरी इको लेयर)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Switch(
+                                    checked = delayBEnabled,
+                                    onCheckedChange = {
+                                        delayBEnabled = it
+                                        NativeAudioBridge.setDelayBEnabled(it)
+                                    }
+                                )
+                            }
+
+                            if (delayBEnabled) {
+                                ParameterSlider(
+                                    label = "डिले B टाइम: ${delayBTimeMs.roundToInt()} ms",
+                                    value = delayBTimeMs,
+                                    range = 20f..3200f,
+                                    accentColor = amberGold,
+                                    onValueChange = {
+                                        delayBTimeMs = it
+                                        NativeAudioBridge.setDelayBTimeMs(it)
+                                    }
+                                )
+                                ParameterSlider(
+                                    label = "डिले B फ़ीडबैक: ${(delayBFeedback * 100).roundToInt()}%",
+                                    value = delayBFeedback,
+                                    range = 0f..0.92f,
+                                    accentColor = amberGold,
+                                    onValueChange = {
+                                        delayBFeedback = it
+                                        NativeAudioBridge.setDelayBFeedback(it)
+                                    }
+                                )
+                                ParameterSlider(
+                                    label = "डिले B लेवल: ${(delayBMix * 100).roundToInt()}%",
+                                    value = delayBMix,
+                                    range = 0f..1f,
+                                    accentColor = amberGold,
+                                    onValueChange = {
+                                        delayBMix = it
+                                        NativeAudioBridge.setDelayBMix(it)
+                                    }
+                                )
+                            }
+                        }
+                    } else if (activeDockTab == 2) {
+                        // DOCK TAB 3: प्रीसेट
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(darkCard)
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "अपना नया नात प्रीसेट सेव करें",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = newPresetName,
+                                    onValueChange = { newPresetName = it },
+                                    singleLine = true,
+                                    placeholder = {
+                                        Text("नाम लिखें (जैसे: मेरी महफ़िल)", color = Color(0xFF9CA3AF), fontSize = 12.sp)
+                                    },
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = Color.White,
+                                        unfocusedTextColor = Color.White,
+                                        focusedBorderColor = cyanText,
+                                        unfocusedBorderColor = Color(0xFF4B5563)
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                )
+
+                                Button(
+                                    onClick = {
+                                        val trimmed = newPresetName.trim()
+                                        if (trimmed.isNotEmpty()) {
+                                            val custom = DdmPreset(
+                                                id = "custom_${System.currentTimeMillis()}",
+                                                name = trimmed,
+                                                isFactory = false,
+                                                delayMode = delayMode,
+                                                eqEnabled = eqEnabled,
+                                                eqLowGainDb = eqLowGainDb,
+                                                eqMidFreqHz = eqMidFreqHz,
+                                                eqMidGainDb = eqMidGainDb,
+                                                eqHighGainDb = eqHighGainDb,
+                                                compEnabled = compEnabled,
+                                                compThresholdDb = compThresholdDb,
+                                                compRatio = compRatio,
+                                                compAttackMs = compAttackMs,
+                                                compReleaseMs = compReleaseMs,
+                                                compMakeupDb = compMakeupDb,
+                                                delayAEnabled = delayAEnabled,
+                                                delayATimeMs = delayATimeMs,
+                                                delayAFeedback = delayAFeedback,
+                                                delayAMix = delayAMix,
+                                                delayATone = delayATone,
+                                                delayAPan = delayAPan,
+                                                delayBEnabled = delayBEnabled,
+                                                delayBTimeMs = delayBTimeMs,
+                                                delayBFeedback = delayBFeedback,
+                                                delayBMix = delayBMix,
+                                                delayBTone = delayBTone,
+                                                delayBPan = delayBPan,
+                                                delayBypass = delayBypass,
+                                                pingPong = pingPong,
+                                                delayMasterMix = delayMasterMix,
+                                                delayLowCutHz = 20f,
+                                                delayHighCutHz = 19500f,
+                                                delayStereoWidth = delayStereoWidth,
+                                                reverbEnabled = reverbEnabled,
+                                                reverbMode = reverbMode,
+                                                reverbRoomSize = reverbRoomSize,
+                                                reverbDamping = reverbDamping,
+                                                reverbPreDelayMs = reverbPreDelayMs,
+                                                reverbLowCutHz = reverbLowCutHz,
+                                                reverbWidth = reverbWidth,
+                                                reverbMix = reverbMix
+                                            )
+                                            PresetRepository.saveCustomPreset(context, custom)
+                                            allPresets = PresetRepository.getAllPresets(context)
+                                            activePresetId = custom.id
+                                            newPresetName = ""
+                                        }
+                                    },
+                                    modifier = Modifier.height(52.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = ledGreen)
+                                ) {
+                                    Text("सेव", color = Color.Black, fontWeight = FontWeight.ExtraBold)
+                                }
+                            }
+
+                            Text(
+                                text = "DD-8 नात और स्टूडियो प्रीसेट (टैप करके चुनें)",
+                                color = Color(0xFF9CA3AF),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+
+                            allPresets.forEach { preset ->
+                                val isSelected = preset.id == activePresetId
+                                val modeTag = Dd8Mode.fromIndex(preset.delayMode).code
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (isSelected) brightBlue else Color(0xFF262B34))
+                                        .clickable {
+                                            applyPreset(preset)
+                                            activeDockTab = 0
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = preset.name,
+                                            color = Color.White,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "DD-8 $modeTag • ${preset.delayATimeMs.roundToInt()}ms • FB ${(preset.delayAFeedback * 100).roundToInt()}%",
+                                            color = Color(0xFFE2E8F0),
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    if (!preset.isFactory) {
+                                        TextButton(
+                                            onClick = {
+                                                PresetRepository.deleteCustomPreset(context, preset.id)
+                                                allPresets = PresetRepository.getAllPresets(context)
+                                            }
+                                        ) {
+                                            Text("हटाएं", color = Color(0xFFF87171), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if (activeDockTab == 3) {
+                        // DOCK TAB 4: इक्वलाइज़र (EQ, COMP & REVERB)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(darkCard)
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("3-बैंड वोकल इक्वलाइज़र (EQ)", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                Switch(
+                                    checked = eqEnabled,
+                                    onCheckedChange = {
+                                        eqEnabled = it
+                                        NativeAudioBridge.setEqEnabled(it)
+                                    }
+                                )
+                            }
+
+                            ParameterSlider(
+                                label = "बेस / लो (180 Hz): ${String.format(Locale.US, "%.1f", eqLowGainDb)} dB",
+                                value = eqLowGainDb,
+                                range = -12f..12f,
+                                accentColor = ledGreen,
+                                onValueChange = {
+                                    eqLowGainDb = it
+                                    NativeAudioBridge.setEqLowGain(it)
+                                }
+                            )
+                            ParameterSlider(
+                                label = "मिड फ्रीक्वेंसी: ${eqMidFreqHz.roundToInt()} Hz",
+                                value = eqMidFreqHz,
+                                range = 600f..5000f,
+                                accentColor = ledGreen,
+                                onValueChange = {
+                                    eqMidFreqHz = it
+                                    NativeAudioBridge.setEqMidFreq(it)
+                                }
+                            )
+                            ParameterSlider(
+                                label = "मिड आवाज़ क्लैरिटी: ${String.format(Locale.US, "%.1f", eqMidGainDb)} dB",
+                                value = eqMidGainDb,
+                                range = -12f..12f,
+                                accentColor = ledGreen,
+                                onValueChange = {
+                                    eqMidGainDb = it
+                                    NativeAudioBridge.setEqMidGain(it)
+                                }
+                            )
+                            ParameterSlider(
+                                label = "हाई / खनक (7.5 kHz): ${String.format(Locale.US, "%.1f", eqHighGainDb)} dB",
+                                value = eqHighGainDb,
+                                range = -12f..12f,
+                                accentColor = ledGreen,
+                                onValueChange = {
+                                    eqHighGainDb = it
+                                    NativeAudioBridge.setEqHighGain(it)
+                                }
+                            )
+
+                            SimpleDivider()
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
+                                    Text("स्टूडियो वोकल कंप्रेसर", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                    Text("GR: -${abs(compGrDb).roundToInt()} dB", color = amberGold, fontSize = 11.sp)
+                                }
+                                Switch(
+                                    checked = compEnabled,
+                                    onCheckedChange = {
+                                        compEnabled = it
+                                        NativeAudioBridge.setCompEnabled(it)
+                                    }
+                                )
+                            }
+
+                            ParameterSlider(
+                                label = "थ्रेशोल्ड: ${String.format(Locale.US, "%.1f", compThresholdDb)} dB",
+                                value = compThresholdDb,
+                                range = -40f..0f,
+                                accentColor = amberGold,
+                                onValueChange = {
+                                    compThresholdDb = it
+                                    NativeAudioBridge.setCompThreshold(it)
+                                }
+                            )
+                            ParameterSlider(
+                                label = "रेशियो: ${String.format(Locale.US, "%.1f", compRatio)} : 1",
+                                value = compRatio,
+                                range = 1f..10f,
+                                accentColor = amberGold,
+                                onValueChange = {
+                                    compRatio = it
+                                    NativeAudioBridge.setCompRatio(it)
+                                }
+                            )
+                            ParameterSlider(
+                                label = "मेकअप गेन: +${String.format(Locale.US, "%.1f", compMakeupDb)} dB",
+                                value = compMakeupDb,
+                                range = 0f..16f,
+                                accentColor = amberGold,
+                                onValueChange = {
+                                    compMakeupDb = it
+                                    NativeAudioBridge.setCompMakeup(it)
+                                }
+                            )
+
+                            SimpleDivider()
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("स्टीरियो रीवर्ब (हॉल / प्लेट / रूम)", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                Switch(
+                                    checked = reverbEnabled,
+                                    onCheckedChange = {
+                                        reverbEnabled = it
+                                        NativeAudioBridge.setReverbEnabled(it)
+                                    }
+                                )
+                            }
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Button(
-                                    onClick = { filePickerLauncher.launch(arrayOf("audio/*")) },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(8.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = brightBlue)
-                                ) {
-                                    Text("फ़ाइल चुनें", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
-
-                                Button(
-                                    onClick = {
-                                        val uri = selectedFileUri ?: return@Button
-                                        if (isFilePlaying) {
-                                            try {
-                                                mediaPlayer?.pause()
-                                            } catch (_: Exception) {
-                                            }
-                                            isFilePlaying = false
-                                        } else {
-                                            try {
-                                                if (mediaPlayer == null) {
-                                                    mediaPlayer = MediaPlayer().apply {
-                                                        setDataSource(context, uri)
-                                                        prepare()
-                                                        setOnCompletionListener {
-                                                            isFilePlaying = false
-                                                        }
-                                                    }
-                                                }
-                                                mediaPlayer?.start()
-                                                isFilePlaying = true
-                                            } catch (_: Exception) {
-                                                isFilePlaying = false
-                                            }
-                                        }
-                                    },
-                                    enabled = selectedFileUri != null,
-                                    modifier = Modifier.weight(0.9f),
-                                    shape = RoundedCornerShape(8.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (isFilePlaying) amberGold else ledGreen
-                                    )
-                                ) {
-                                    Text(
-                                        text = if (isFilePlaying) "रोकें" else "चलाएं",
-                                        color = Color.Black,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-
-                                OutlinedButton(
-                                    onClick = {
-                                        try {
-                                            mediaPlayer?.stop()
-                                            mediaPlayer?.release()
-                                        } catch (_: Exception) {
-                                        }
-                                        mediaPlayer = null
-                                        isFilePlaying = false
-                                    },
-                                    enabled = selectedFileUri != null,
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Text("बंद", color = Color(0xFFF87171), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-
-                        SimpleDivider()
-
-                        Text(
-                            text = "DD-8 इको क्लैरिटी और ड्यूल डिले B",
-                            color = Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-
-                        ParameterSlider(
-                            label = "इको क्लैरिटी / टोन (Warm ↔ Full Crystal): ${(delayATone * 100).roundToInt()}%",
-                            value = delayATone,
-                            range = 0f..1f,
-                            accentColor = cyanText,
-                            onValueChange = {
-                                delayATone = it
-                                NativeAudioBridge.setDelayATone(it)
-                            }
-                        )
-
-                        ParameterSlider(
-                            label = "स्टीरियो चौड़ाई (Stereo Width): ${(delayStereoWidth * 100).roundToInt()}%",
-                            value = delayStereoWidth,
-                            range = 0f..1.5f,
-                            accentColor = brightBlue,
-                            onValueChange = {
-                                delayStereoWidth = it
-                                NativeAudioBridge.setDelayStereoWidth(it)
-                            }
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("ड्यूल डिले B (दूसरी इको लेयर)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            Switch(
-                                checked = delayBEnabled,
-                                onCheckedChange = {
-                                    delayBEnabled = it
-                                    NativeAudioBridge.setDelayBEnabled(it)
-                                }
-                            )
-                        }
-
-                        if (delayBEnabled) {
-                            ParameterSlider(
-                                label = "डिले B टाइम: ${delayBTimeMs.roundToInt()} ms",
-                                value = delayBTimeMs,
-                                range = 20f..3200f,
-                                accentColor = amberGold,
-                                onValueChange = {
-                                    delayBTimeMs = it
-                                    NativeAudioBridge.setDelayBTimeMs(it)
-                                }
-                            )
-                            ParameterSlider(
-                                label = "डिले B फ़ीडबैक: ${(delayBFeedback * 100).roundToInt()}%",
-                                value = delayBFeedback,
-                                range = 0f..0.92f,
-                                accentColor = amberGold,
-                                onValueChange = {
-                                    delayBFeedback = it
-                                    NativeAudioBridge.setDelayBFeedback(it)
-                                }
-                            )
-                            ParameterSlider(
-                                label = "डिले B लेवल: ${(delayBMix * 100).roundToInt()}%",
-                                value = delayBMix,
-                                range = 0f..1f,
-                                accentColor = amberGold,
-                                onValueChange = {
-                                    delayBMix = it
-                                    NativeAudioBridge.setDelayBMix(it)
-                                }
-                            )
-                        }
-                    }
-                } else if (activeDockTab == 2) {
-                    // ==================== DOCK TAB 3: प्रीसेट ====================
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(darkCard)
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = "अपना नया नात प्रीसेट सेव करें",
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedTextField(
-                                value = newPresetName,
-                                onValueChange = { newPresetName = it },
-                                singleLine = true,
-                                placeholder = {
-                                    Text("नाम लिखें (जैसे: मेरी महफ़िल)", color = Color(0xFF9CA3AF), fontSize = 12.sp)
-                                },
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedTextColor = Color.White,
-                                    unfocusedTextColor = Color.White,
-                                    focusedBorderColor = cyanText,
-                                    unfocusedBorderColor = Color(0xFF4B5563)
-                                ),
-                                modifier = Modifier.weight(1f)
-                            )
-
-                            Button(
-                                onClick = {
-                                    val trimmed = newPresetName.trim()
-                                    if (trimmed.isNotEmpty()) {
-                                        val custom = DdmPreset(
-                                            id = "custom_${System.currentTimeMillis()}",
-                                            name = trimmed,
-                                            isFactory = false,
-                                            delayMode = delayMode,
-                                            eqEnabled = eqEnabled,
-                                            eqLowGainDb = eqLowGainDb,
-                                            eqMidFreqHz = eqMidFreqHz,
-                                            eqMidGainDb = eqMidGainDb,
-                                            eqHighGainDb = eqHighGainDb,
-                                            compEnabled = compEnabled,
-                                            compThresholdDb = compThresholdDb,
-                                            compRatio = compRatio,
-                                            compAttackMs = compAttackMs,
-                                            compReleaseMs = compReleaseMs,
-                                            compMakeupDb = compMakeupDb,
-                                            delayAEnabled = delayAEnabled,
-                                            delayATimeMs = delayATimeMs,
-                                            delayAFeedback = delayAFeedback,
-                                            delayAMix = delayAMix,
-                                            delayATone = delayATone,
-                                            delayAPan = delayAPan,
-                                            delayBEnabled = delayBEnabled,
-                                            delayBTimeMs = delayBTimeMs,
-                                            delayBFeedback = delayBFeedback,
-                                            delayBMix = delayBMix,
-                                            delayBTone = delayBTone,
-                                            delayBPan = delayBPan,
-                                            delayBypass = delayBypass,
-                                            pingPong = pingPong,
-                                            delayMasterMix = delayMasterMix,
-                                            delayLowCutHz = 20f,
-                                            delayHighCutHz = 19500f,
-                                            delayStereoWidth = delayStereoWidth,
-                                            reverbEnabled = reverbEnabled,
-                                            reverbMode = reverbMode,
-                                            reverbRoomSize = reverbRoomSize,
-                                            reverbDamping = reverbDamping,
-                                            reverbPreDelayMs = reverbPreDelayMs,
-                                            reverbLowCutHz = reverbLowCutHz,
-                                            reverbWidth = reverbWidth,
-                                            reverbMix = reverbMix
-                                        )
-                                        PresetRepository.saveCustomPreset(context, custom)
-                                        allPresets = PresetRepository.getAllPresets(context)
-                                        activePresetId = custom.id
-                                        newPresetName = ""
+                                listOf("हॉल (HALL)", "प्लेट (PLATE)", "रूम (ROOM)").forEachIndexed { idx, label ->
+                                    val selected = reverbMode == idx
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(36.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (selected) brightBlue else Color(0xFF262B34))
+                                            .clickable {
+                                                reverbMode = idx
+                                                NativeAudioBridge.setReverbMode(idx)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                     }
-                                },
-                                modifier = Modifier.height(52.dp),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = ledGreen)
-                            ) {
-                                Text("सेव", color = Color.Black, fontWeight = FontWeight.ExtraBold)
+                                }
                             }
+
+                            ParameterSlider(
+                                label = "रीवर्ब लेवल (Mix): ${(reverbMix * 100).roundToInt()}%",
+                                value = reverbMix,
+                                range = 0f..1f,
+                                accentColor = cyanText,
+                                onValueChange = {
+                                    reverbMix = it
+                                    NativeAudioBridge.setReverbMix(it)
+                                }
+                            )
+                            ParameterSlider(
+                                label = "हॉल साइज (Decay): ${(reverbRoomSize * 100).roundToInt()}%",
+                                value = reverbRoomSize,
+                                range = 0f..1f,
+                                accentColor = cyanText,
+                                onValueChange = {
+                                    reverbRoomSize = it
+                                    NativeAudioBridge.setReverbRoomSize(it)
+                                }
+                            )
+                            ParameterSlider(
+                                label = "प्री-डिले (आवाज़ साफ़ रखें): ${reverbPreDelayMs.roundToInt()} ms",
+                                value = reverbPreDelayMs,
+                                range = 0f..100f,
+                                accentColor = cyanText,
+                                onValueChange = {
+                                    reverbPreDelayMs = it
+                                    NativeAudioBridge.setReverbPreDelay(it)
+                                }
+                            )
                         }
-
-                        Text(
-                            text = "DD-8 नात और स्टूडियो प्रीसेट (टैप करके चुनें)",
-                            color = Color(0xFF9CA3AF),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-
-                        allPresets.forEach { preset ->
-                            val isSelected = preset.id == activePresetId
-                            val modeTag = Dd8Mode.fromIndex(preset.delayMode).code
+                    } else {
+                        // DOCK TAB 5: सेटिंग (KEEP SCREEN ON, GAIN, I/O, FOOTSWITCH)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(darkCard)
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isSelected) brightBlue else Color(0xFF262B34))
-                                    .clickable {
-                                        applyPreset(preset)
-                                        activeDockTab = 0
-                                    }
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (keepScreenOn) Color(0xFF1F3527) else Color(0xFF262B34))
+                                    .border(
+                                        1.dp,
+                                        if (keepScreenOn) ledGreen else Color(0xFF3A414E),
+                                        RoundedCornerShape(12.dp)
+                                    )
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = preset.name,
+                                        text = "स्क्रीन हमेशा ऑन रखें (Keep Screen On)",
                                         color = Color.White,
                                         fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.ExtraBold
                                     )
                                     Text(
-                                        text = "DD-8 $modeTag • ${preset.delayATimeMs.roundToInt()}ms • FB ${(preset.delayAFeedback * 100).roundToInt()}%",
-                                        color = Color(0xFFE2E8F0),
+                                        text = if (keepScreenOn) {
+                                            "चालू है — नात के दौरान स्क्रीन बंद नहीं होगी"
+                                        } else {
+                                            "इसे ऑन करते ही फ़ोन की स्क्रीन ऑफ़ नहीं होगी"
+                                        },
+                                        color = if (keepScreenOn) ledGreen else Color(0xFF9CA3AF),
                                         fontSize = 11.sp
                                     )
                                 }
-                                if (!preset.isFactory) {
-                                    TextButton(
-                                        onClick = {
-                                            PresetRepository.deleteCustomPreset(context, preset.id)
-                                            allPresets = PresetRepository.getAllPresets(context)
-                                        }
-                                    ) {
-                                        Text("हटाएं", color = Color(0xFFF87171), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else if (activeDockTab == 3) {
-                    // ==================== DOCK TAB 4: इक्वलाइज़र (EQ, COMP & REVERB) ====================
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(darkCard)
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("3-बैंड वोकल इक्वलाइज़र (EQ)", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                            Switch(
-                                checked = eqEnabled,
-                                onCheckedChange = {
-                                    eqEnabled = it
-                                    NativeAudioBridge.setEqEnabled(it)
-                                }
-                            )
-                        }
-
-                        ParameterSlider(
-                            label = "बेस / लो (180 Hz): ${String.format(Locale.US, "%.1f", eqLowGainDb)} dB",
-                            value = eqLowGainDb,
-                            range = -12f..12f,
-                            accentColor = ledGreen,
-                            onValueChange = {
-                                eqLowGainDb = it
-                                NativeAudioBridge.setEqLowGain(it)
-                            }
-                        )
-                        ParameterSlider(
-                            label = "मिड फ्रीक्वेंसी: ${eqMidFreqHz.roundToInt()} Hz",
-                            value = eqMidFreqHz,
-                            range = 600f..5000f,
-                            accentColor = ledGreen,
-                            onValueChange = {
-                                eqMidFreqHz = it
-                                NativeAudioBridge.setEqMidFreq(it)
-                            }
-                        )
-                        ParameterSlider(
-                            label = "मिड आवाज़ क्लैरिटी: ${String.format(Locale.US, "%.1f", eqMidGainDb)} dB",
-                            value = eqMidGainDb,
-                            range = -12f..12f,
-                            accentColor = ledGreen,
-                            onValueChange = {
-                                eqMidGainDb = it
-                                NativeAudioBridge.setEqMidGain(it)
-                            }
-                        )
-                        ParameterSlider(
-                            label = "हाई / खनक (7.5 kHz): ${String.format(Locale.US, "%.1f", eqHighGainDb)} dB",
-                            value = eqHighGainDb,
-                            range = -12f..12f,
-                            accentColor = ledGreen,
-                            onValueChange = {
-                                eqHighGainDb = it
-                                NativeAudioBridge.setEqHighGain(it)
-                            }
-                        )
-
-                        SimpleDivider()
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column {
-                                Text("स्टूडियो वोकल कंप्रेसर", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                Text("GR: -${abs(compGrDb).roundToInt()} dB", color = amberGold, fontSize = 11.sp)
-                            }
-                            Switch(
-                                checked = compEnabled,
-                                onCheckedChange = {
-                                    compEnabled = it
-                                    NativeAudioBridge.setCompEnabled(it)
-                                }
-                            )
-                        }
-
-                        ParameterSlider(
-                            label = "थ्रेशोल्ड: ${String.format(Locale.US, "%.1f", compThresholdDb)} dB",
-                            value = compThresholdDb,
-                            range = -40f..0f,
-                            accentColor = amberGold,
-                            onValueChange = {
-                                compThresholdDb = it
-                                NativeAudioBridge.setCompThreshold(it)
-                            }
-                        )
-                        ParameterSlider(
-                            label = "रेशियो: ${String.format(Locale.US, "%.1f", compRatio)} : 1",
-                            value = compRatio,
-                            range = 1f..10f,
-                            accentColor = amberGold,
-                            onValueChange = {
-                                compRatio = it
-                                NativeAudioBridge.setCompRatio(it)
-                            }
-                        )
-                        ParameterSlider(
-                            label = "मेकअप गेन: +${String.format(Locale.US, "%.1f", compMakeupDb)} dB",
-                            value = compMakeupDb,
-                            range = 0f..16f,
-                            accentColor = amberGold,
-                            onValueChange = {
-                                compMakeupDb = it
-                                NativeAudioBridge.setCompMakeup(it)
-                            }
-                        )
-
-                        SimpleDivider()
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("स्टीरियो रीवर्ब (हॉल / प्लेट / रूम)", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                            Switch(
-                                checked = reverbEnabled,
-                                onCheckedChange = {
-                                    reverbEnabled = it
-                                    NativeAudioBridge.setReverbEnabled(it)
-                                }
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf("हॉल (HALL)", "प्लेट (PLATE)", "रूम (ROOM)").forEachIndexed { idx, label ->
-                                val selected = reverbMode == idx
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(36.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (selected) brightBlue else Color(0xFF262B34))
-                                        .clickable {
-                                            reverbMode = idx
-                                            NativeAudioBridge.setReverbMode(idx)
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-
-                        ParameterSlider(
-                            label = "रीवर्ब लेवल (Mix): ${(reverbMix * 100).roundToInt()}%",
-                            value = reverbMix,
-                            range = 0f..1f,
-                            accentColor = cyanText,
-                            onValueChange = {
-                                reverbMix = it
-                                NativeAudioBridge.setReverbMix(it)
-                            }
-                        )
-                        ParameterSlider(
-                            label = "हॉल साइज (Decay): ${(reverbRoomSize * 100).roundToInt()}%",
-                            value = reverbRoomSize,
-                            range = 0f..1f,
-                            accentColor = cyanText,
-                            onValueChange = {
-                                reverbRoomSize = it
-                                NativeAudioBridge.setReverbRoomSize(it)
-                            }
-                        )
-                        ParameterSlider(
-                            label = "प्री-डिले (आवाज़ साफ़ रखें): ${reverbPreDelayMs.roundToInt()} ms",
-                            value = reverbPreDelayMs,
-                            range = 0f..100f,
-                            accentColor = cyanText,
-                            onValueChange = {
-                                reverbPreDelayMs = it
-                                NativeAudioBridge.setReverbPreDelay(it)
-                            }
-                        )
-                    }
-                } else {
-                    // ==================== DOCK TAB 5: सेटिंग (KEEP SCREEN ON, GAIN, I/O, FOOTSWITCH) ====================
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(darkCard)
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        // NEW OPTION: KEEP SCREEN ALWAYS ON
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (keepScreenOn) Color(0xFF1F3527) else Color(0xFF262B34))
-                                .border(
-                                    1.dp,
-                                    if (keepScreenOn) ledGreen else Color(0xFF3A414E),
-                                    RoundedCornerShape(12.dp)
+                                Switch(
+                                    checked = keepScreenOn,
+                                    onCheckedChange = { keepScreenOn = it }
                                 )
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "स्क्रीन हमेशा ऑन रखें (Keep Screen On)",
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                                Text(
-                                    text = if (keepScreenOn) {
-                                        "चालू है — नात के दौरान स्क्रीन बंद नहीं होगी"
-                                    } else {
-                                        "इसे ऑन करते ही फ़ोन की स्क्रीन ऑफ़ नहीं होगी"
+                            }
+
+                            SimpleDivider()
+
+                            Text("माइक और आउटपुट गेन सेटिंग", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+
+                            ParameterSlider(
+                                label = "माइक इनपुट गेन: ${(inputGain * 100).roundToInt()}%",
+                                value = inputGain,
+                                range = 0f..3.0f,
+                                accentColor = ledGreen,
+                                onValueChange = {
+                                    inputGain = it
+                                    NativeAudioBridge.setInputGain(it)
+                                }
+                            )
+                            ParameterSlider(
+                                label = "मास्टर आउटपुट वॉल्यूम: ${(outputGain * 100).roundToInt()}%",
+                                value = outputGain,
+                                range = 0f..1.6f,
+                                accentColor = brightBlue,
+                                onValueChange = {
+                                    outputGain = it
+                                    NativeAudioBridge.setOutputGain(it)
+                                }
+                            )
+
+                            SimpleDivider()
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("ऑडियो डिवाइस (USB / Wired)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                OutlinedButton(
+                                    onClick = {
+                                        inputDevices = AudioDeviceHelper.getInputDevices(context)
+                                        outputDevices = AudioDeviceHelper.getOutputDevices(context)
                                     },
-                                    color = if (keepScreenOn) ledGreen else Color(0xFF9CA3AF),
-                                    fontSize = 11.sp
-                                )
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text("रिफ्रेश", color = Color.White, fontSize = 11.sp)
+                                }
                             }
-                            Switch(
-                                checked = keepScreenOn,
-                                onCheckedChange = { keepScreenOn = it }
-                            )
-                        }
 
-                        SimpleDivider()
-
-                        Text("माइक और आउटपुट गेन सेटिंग", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-
-                        ParameterSlider(
-                            label = "माइक इनपुट गेन: ${(inputGain * 100).roundToInt()}%",
-                            value = inputGain,
-                            range = 0f..3.0f,
-                            accentColor = ledGreen,
-                            onValueChange = {
-                                inputGain = it
-                                NativeAudioBridge.setInputGain(it)
-                            }
-                        )
-                        ParameterSlider(
-                            label = "मास्टर आउटपुट वॉल्यूम: ${(outputGain * 100).roundToInt()}%",
-                            value = outputGain,
-                            range = 0f..1.6f,
-                            accentColor = brightBlue,
-                            onValueChange = {
-                                outputGain = it
-                                NativeAudioBridge.setOutputGain(it)
-                            }
-                        )
-
-                        SimpleDivider()
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("ऑडियो डिवाइस (USB / Wired)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            OutlinedButton(
-                                onClick = {
-                                    inputDevices = AudioDeviceHelper.getInputDevices(context)
-                                    outputDevices = AudioDeviceHelper.getOutputDevices(context)
-                                },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Text("रिफ्रेश", color = Color.White, fontSize = 11.sp)
-                            }
-                        }
-
-                        Text("इनपुट माइक चुनें:", color = Color(0xFF9CA3AF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        inputDevices.forEach { dev ->
-                            val selected = selectedInputDeviceId == dev.id
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (selected) brightBlue else Color(0xFF262B34))
-                                    .clickable {
-                                        selectedInputDeviceId = dev.id
-                                        if (isRunning) startOrRestartAudioEngine()
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(dev.label, color = Color.White, fontSize = 12.sp)
-                                Text(dev.badge, color = amberGold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-
-                        Text("आउटपुट हेडफ़ोन / एम्पलीफायर:", color = Color(0xFF9CA3AF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        outputDevices.forEach { dev ->
-                            val selected = selectedOutputDeviceId == dev.id
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (selected) brightBlue else Color(0xFF262B34))
-                                    .clickable {
-                                        selectedOutputDeviceId = dev.id
-                                        if (isRunning) startOrRestartAudioEngine()
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(dev.label, color = Color.White, fontSize = 12.sp)
-                                Text(dev.badge, color = amberGold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-
-                        SimpleDivider()
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column {
-                                Text("ब्लूटूथ / USB फुटस्विच पेडल", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                Text("Last Key: $lastDetectedKey", color = amberGold, fontSize = 10.sp)
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    footswitchHandler.resetBindings()
-                                    learningAction = null
-                                    footswitchVersion++
-                                },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Text("रीसेट", color = Color.White, fontSize = 11.sp)
-                            }
-                        }
-
-                        key(footswitchVersion, learningAction) {
-                            FootswitchAction.entries.forEach { action ->
-                                val isLearningThis = learningAction == action
+                            Text("इनपुट माइक चुनें:", color = Color(0xFF9CA3AF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            inputDevices.forEach { dev ->
+                                val selected = selectedInputDeviceId == dev.id
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(Color(0xFF262B34))
+                                        .background(if (selected) brightBlue else Color(0xFF262B34))
+                                        .clickable {
+                                            selectedInputDeviceId = dev.id
+                                            if (isRunning) startOrRestartAudioEngine()
+                                        }
                                         .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(action.label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                        Text(
-                                            text = "Key: ${footswitchHandler.getBoundKeyLabel(action)}",
-                                            color = Color(0xFF9CA3AF),
-                                            fontSize = 10.sp
-                                        )
-                                    }
-                                    Button(
-                                        onClick = {
-                                            if (isLearningThis) {
-                                                footswitchHandler.cancelLearning()
-                                                learningAction = null
-                                            } else {
-                                                footswitchHandler.startLearning(action)
-                                                learningAction = action
-                                            }
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        shape = RoundedCornerShape(8.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = if (isLearningThis) amberGold else brightBlue
-                                        )
+                                    Text(dev.label, color = Color.White, fontSize = 12.sp)
+                                    Text(dev.badge, color = amberGold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+
+                            Text("आउटपुट हेडफ़ोन / एम्पलीफायर:", color = Color(0xFF9CA3AF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            outputDevices.forEach { dev ->
+                                val selected = selectedOutputDeviceId == dev.id
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (selected) brightBlue else Color(0xFF262B34))
+                                        .clickable {
+                                            selectedOutputDeviceId = dev.id
+                                            if (isRunning) startOrRestartAudioEngine()
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(dev.label, color = Color.White, fontSize = 12.sp)
+                                    Text(dev.badge, color = amberGold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+
+                            SimpleDivider()
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
+                                    Text("ब्लूटूथ / USB फुटस्विच पेडल", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    Text("Last Key: $lastDetectedKey", color = amberGold, fontSize = 10.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        footswitchHandler.resetBindings()
+                                        learningAction = null
+                                        footswitchVersion++
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text("रीसेट", color = Color.White, fontSize = 11.sp)
+                                }
+                            }
+
+                            key(footswitchVersion, learningAction) {
+                                FootswitchAction.entries.forEach { action ->
+                                    val isLearningThis = learningAction == action
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color(0xFF262B34))
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(
-                                            text = if (isLearningThis) "पेडल दबाएं..." else "सेट करें",
-                                            color = if (isLearningThis) Color.Black else Color.White,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(action.label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            Text(
+                                                text = "Key: ${footswitchHandler.getBoundKeyLabel(action)}",
+                                                color = Color(0xFF9CA3AF),
+                                                fontSize = 10.sp
+                                            )
+                                        }
+                                        Button(
+                                            onClick = {
+                                                if (isLearningThis) {
+                                                    footswitchHandler.cancelLearning()
+                                                    learningAction = null
+                                                } else {
+                                                    footswitchHandler.startLearning(action)
+                                                    learningAction = action
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            shape = RoundedCornerShape(8.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = if (isLearningThis) amberGold else brightBlue
+                                            )
+                                        ) {
+                                            Text(
+                                                text = if (isLearningThis) "पेडल दबाएं..." else "सेट करें",
+                                                color = if (isLearningThis) Color.Black else Color.White,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1847,152 +1878,82 @@ fun DigitalDelayMaxApp(
                 }
             }
 
-            // ==================== BOTTOM PHOTO-EXACT HARDWARE DOCK ====================
-            Column(
+            // ==================== CLEAN 5-BUTTON HARDWARE DOCK (MIC DIRECT ON/OFF) ====================
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(bottom = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // Row 1: 5 Photo-Exact Metallic Dark Buttons
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val dockItems = listOf("लाइव माइक", "फ़ाइल इको", "प्रीसेट", "इक्वलाइज़र", "सेटिंग")
-                    dockItems.forEachIndexed { idx, label ->
-                        val selected = activeDockTab == idx
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(54.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    Brush.verticalGradient(
-                                        if (selected) {
-                                            listOf(Color(0xFF2D3C56), Color(0xFF1A2333))
-                                        } else {
-                                            listOf(Color(0xFF2B2E34), Color(0xFF1A1C20))
-                                        }
-                                    )
+                val dockItems = listOf(
+                    if (isRunning) "माइक चालू" else "लाइव माइक",
+                    "फ़ाइल इको",
+                    "प्रीसेट",
+                    "इक्वलाइज़र",
+                    "सेटिंग"
+                )
+                dockItems.forEachIndexed { idx, label ->
+                    val selected = activeDockTab == idx
+                    val isMicLiveButton = (idx == 0 && isRunning)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(54.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                Brush.verticalGradient(
+                                    when {
+                                        isMicLiveButton -> listOf(Color(0xFF16A34A), Color(0xFF14532D))
+                                        selected -> listOf(Color(0xFF2D3C56), Color(0xFF1A2333))
+                                        else -> listOf(Color(0xFF2B2E34), Color(0xFF1A1C20))
+                                    }
                                 )
-                                .border(
-                                    width = 1.dp,
-                                    color = if (selected) cyanText else Color(0xFF3A3F47),
-                                    shape = RoundedCornerShape(12.dp)
-                                )
-                                .clickable { activeDockTab = idx }
-                                .padding(horizontal = 2.dp, vertical = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            DockCanvasIcon(
-                                index = idx,
-                                color = if (selected) cyanText else Color(0xFFD1D5DB),
-                                size = 18.dp
                             )
-                            Text(
-                                text = label,
-                                color = if (selected) Color.White else Color(0xFFD1D5DB),
-                                fontSize = 9.5.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            .border(
+                                width = 1.dp,
+                                color = when {
+                                    isMicLiveButton -> Color(0xFF86EFAC)
+                                    selected -> cyanText
+                                    else -> Color(0xFF3A3F47)
+                                },
+                                shape = RoundedCornerShape(12.dp)
                             )
-                        }
+                            .clickable {
+                                if (idx == 0) {
+                                    if (activeDockTab != 0) {
+                                        activeDockTab = 0
+                                    } else {
+                                        toggleLiveMic()
+                                    }
+                                } else {
+                                    activeDockTab = idx
+                                }
+                            }
+                            .padding(horizontal = 2.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        DockCanvasIcon(
+                            index = idx,
+                            color = when {
+                                isMicLiveButton -> Color(0xFFDCFCE7)
+                                selected -> cyanText
+                                else -> Color(0xFFD1D5DB)
+                            },
+                            size = 18.dp
+                        )
+                        Text(
+                            text = label,
+                            color = if (selected || isMicLiveButton) Color.White else Color(0xFFD1D5DB),
+                            fontSize = 9.5.sp,
+                            fontWeight = if (selected || isMicLiveButton) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                }
-
-                // Row 2: ⓘ गाइड | ▶ वीडियो | ☀ स्क्रीन (Quick Keep Screen On) | @madni
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    BottomPillButton(
-                        text = "ⓘ गाइड",
-                        isHighlighted = false,
-                        onClick = { showGuideDialog = true }
-                    )
-                    BottomPillButton(
-                        text = "▶ वीडियो",
-                        isHighlighted = false,
-                        onClick = { showModeTipsDialog = true }
-                    )
-                    BottomPillButton(
-                        text = if (keepScreenOn) "☀ स्क्रीन ON" else "☀ स्क्रीन",
-                        isHighlighted = keepScreenOn,
-                        onClick = { keepScreenOn = !keepScreenOn }
-                    )
-                    BottomPillButton(
-                        text = "@madni",
-                        isHighlighted = false,
-                        onClick = { showBrandDialog = true }
-                    )
                 }
             }
         }
-    }
-
-    // ==================== HELPER DIALOGS ====================
-    if (showGuideDialog) {
-        AlertDialog(
-            onDismissRequest = { showGuideDialog = false },
-            containerColor = darkCard,
-            title = { Text("DDM नात इको गाइड", color = Color.White, fontWeight = FontWeight.Bold) },
-            text = {
-                Text(
-                    text = "1. सबसे पहले वायर वाला हेडफ़ोन या ऑडियो इंटरफ़ेस लगाएं।\n" +
-                        "2. 'रिकॉर्ड (लाइव माइक)' नीले बटन को दबाकर लाइव इंजन शुरू करें।\n" +
-                        "3. नीचे काले 'DDM' पैड पर 2-3 बार टैप करके नात की लय के हिसाब से टेम्पो (BPM) सेट करें।\n" +
-                        "4. चौथे नीले नॉब के चारों ओर लिखे सभी 11 DD-8 मोड (STD, ANA, TAPE, MOD, WRM, +RV, SHM, REV, GLT, WRP, LOOP) में से किसी पर टैप या ड्रैग करके चुनें।\n" +
-                        "5. नीचे '☀ स्क्रीन' बटन ऑन करने से नात के दौरान फ़ोन की स्क्रीन बंद नहीं होगी।",
-                    color = Color(0xFFE5E7EB),
-                    fontSize = 13.sp
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { showGuideDialog = false }) {
-                    Text("ठीक है", color = cyanText, fontWeight = FontWeight.Bold)
-                }
-            }
-        )
-    }
-
-    if (showModeTipsDialog) {
-        AlertDialog(
-            onDismissRequest = { showModeTipsDialog = false },
-            containerColor = darkCard,
-            title = { Text("नात ख्वानी के लिए बेस्ट DD-8 सेटिंग", color = Color.White, fontWeight = FontWeight.Bold) },
-            text = {
-                Text(
-                    text = "• महफ़िल-ए-नात: Mode = STD या +RV, Time = 380–420ms, Feedback = 4.5–5.5, Echo Level = 7.0\n\n" +
-                        "• तरन्नुम / ऊँची आवाज़: Mode = MOD + पिंग-पोंग (L ↔ R) चालू रखें।\n\n" +
-                        "• गहरी मुलायम आवाज़: Mode = WRM या ANA चुनें।\n\n" +
-                        "• तुरंत इको साफ़ करने के लिए नीचे 'किल इको' दबाएं।",
-                    color = Color(0xFFE5E7EB),
-                    fontSize = 13.sp
-                )
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        holdLoop = false
-                        NativeAudioBridge.setHoldLoop(false)
-                        NativeAudioBridge.clearDelayBuffers()
-                        NativeAudioBridge.clearReverbBuffers()
-                        showModeTipsDialog = false
-                    }
-                ) {
-                    Text("किल इको", color = Color(0xFFF87171), fontWeight = FontWeight.Bold)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showModeTipsDialog = false }) {
-                    Text("बंद करें", color = cyanText, fontWeight = FontWeight.Bold)
-                }
-            }
-        )
     }
 
     if (showBrandDialog) {
@@ -2044,7 +2005,9 @@ private fun SegmentedLedRow(label: String, level: Float, isClipping: Boolean) {
             color = Color(0xFF9CA3AF),
             fontSize = 9.5.sp,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.width(24.dp)
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.width(30.dp)
         )
         for (i in 0 until 10) {
             val isLit = i < activeSegments || (isClipping && i == 9)
@@ -2125,7 +2088,7 @@ private fun PedalBlueKnob(
 
         Box(
             modifier = Modifier
-                .size(56.dp)
+                .size(58.dp)
                 .pointerInput(Unit) {
                     detectVerticalDragGestures { _, dragAmount ->
                         if (!currentLocked) {
@@ -2213,7 +2176,6 @@ private fun Dd8ModeDialKnob(
     val latestOnChanged by rememberUpdatedState(onModeChanged)
     var dragAccumulator by remember { mutableFloatStateOf(0f) }
 
-    // All 11 authentic BOSS DD-8 mode labels arranged right around the 4th knob
     val dialLabels = remember {
         listOf("STD", "ANA", "TAPE", "MOD", "WRM", "+RV", "SHM", "REV", "GLT", "WRP", "LOOP")
     }
@@ -2228,7 +2190,7 @@ private fun Dd8ModeDialKnob(
 
     Box(
         modifier = modifier
-            .height(106.dp)
+            .height(108.dp)
             .pointerInput(Unit) {
                 detectTapGestures(
                     onTap = { tapOffset ->
@@ -2241,10 +2203,8 @@ private fun Dd8ModeDialKnob(
                         val minDim = minOf(size.width, size.height).toFloat()
 
                         if (dist < minDim * 0.26f) {
-                            // Tapped center of knob: cycle next DD-8 mode
                             latestOnChanged((latestMode + 1) % 11)
                         } else {
-                            // Tapped outer ring: jump directly to that DD-8 mode
                             var deg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())) + 90.0
                             if (deg > 180.0) deg -= 360.0
                             val clamped = deg.coerceIn(-145.0, 145.0)
@@ -2284,7 +2244,6 @@ private fun Dd8ModeDialKnob(
             val activeColor = Color(0xFF56C8FF).toArgb()
             val inactiveColor = Color(0xFFD1D5DB).toArgb()
 
-            // Draw all 11 DD-8 mode tick dots and labels around the 4th knob
             for (i in 0 until 11) {
                 val angleDeg = -145f + (i / 10f) * 290f
                 val rad = (angleDeg - 90f) * (PI / 180.0)
@@ -2293,23 +2252,20 @@ private fun Dd8ModeDialKnob(
 
                 val isActive = (i == currentModeIndex)
 
-                // Tick dot
                 drawCircle(
                     color = if (isActive) Color(0xFF56C8FF) else Color(0xFF6B7280),
                     radius = if (isActive) 3.6f else 1.8f,
                     center = Offset(center.x + dotR * cosA, center.y + dotR * sinA)
                 )
 
-                // Mode label around knob
                 labelPaint.color = if (isActive) activeColor else inactiveColor
-                labelPaint.textSize = if (isActive) 7.6.sp.toPx() else 6.6.sp.toPx()
+                labelPaint.textSize = if (isActive) 7.8.sp.toPx() else 6.8.sp.toPx()
 
                 val lx = center.x + labelRx * cosA
                 val ly = center.y + labelRy * sinA + (labelPaint.textSize * 0.35f)
                 drawContext.canvas.nativeCanvas.drawText(dialLabels[i], lx, ly, labelPaint)
             }
 
-            // Blue 3D Rotary Knob Center
             drawCircle(color = Color(0xFF0A0C0F), radius = knobOuterR)
             drawCircle(color = Color(0xFF2B313A), radius = knobOuterR * 0.92f)
             drawCircle(
@@ -2326,7 +2282,6 @@ private fun Dd8ModeDialKnob(
                 style = Stroke(width = 1.4f)
             )
 
-            // Pointer line pointing directly to active DD-8 mode label
             val ptrAngleDeg = -145f + ((currentModeIndex.coerceIn(0, 10) / 10f) * 290f)
             val ptrRad = (ptrAngleDeg - 90f) * (PI / 180.0)
             val start = Offset(
@@ -2377,39 +2332,6 @@ private fun Pedal3DBlueButton(
 }
 
 @Composable
-private fun BottomPillButton(text: String, isHighlighted: Boolean, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(
-                Brush.verticalGradient(
-                    if (isHighlighted) {
-                        listOf(Color(0xFFD97706), Color(0xFF92400E))
-                    } else {
-                        listOf(Color(0xFF2B2E34), Color(0xFF1A1C20))
-                    }
-                )
-            )
-            .border(
-                width = 1.dp,
-                color = if (isHighlighted) Color(0xFFFBBF24) else Color(0xFF3A3F47),
-                shape = RoundedCornerShape(16.dp)
-            )
-            .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = text,
-            color = Color.White,
-            fontSize = 10.5.sp,
-            fontWeight = if (isHighlighted) FontWeight.ExtraBold else FontWeight.SemiBold,
-            maxLines = 1
-        )
-    }
-}
-
-@Composable
 private fun LockCanvasIcon(isLocked: Boolean, color: Color, size: Dp) {
     Canvas(modifier = Modifier.size(size)) {
         val w = this.size.width
@@ -2439,7 +2361,7 @@ private fun DockCanvasIcon(index: Int, color: Color, size: Dp) {
         val h = this.size.height
         val stroke = Stroke(width = 2.4f, cap = StrokeCap.Round)
         when (index) {
-            0 -> { // Mic icon
+            0 -> {
                 drawRoundRect(
                     color = color,
                     topLeft = Offset(w * 0.34f, h * 0.1f),
@@ -2458,14 +2380,14 @@ private fun DockCanvasIcon(index: Int, color: Color, size: Dp) {
                 )
                 drawLine(color, Offset(w * 0.5f, h * 0.72f), Offset(w * 0.5f, h * 0.92f), 2.4f, StrokeCap.Round)
             }
-            1 -> { // Music / File Echo icon
+            1 -> {
                 drawCircle(color, radius = w * 0.14f, center = Offset(w * 0.28f, h * 0.74f), style = stroke)
                 drawCircle(color, radius = w * 0.14f, center = Offset(w * 0.74f, h * 0.64f), style = stroke)
                 drawLine(color, Offset(w * 0.42f, h * 0.72f), Offset(w * 0.42f, h * 0.2f), 2.4f, StrokeCap.Round)
                 drawLine(color, Offset(w * 0.88f, h * 0.62f), Offset(w * 0.88f, h * 0.14f), 2.4f, StrokeCap.Round)
                 drawLine(color, Offset(w * 0.42f, h * 0.2f), Offset(w * 0.88f, h * 0.14f), 2.8f, StrokeCap.Round)
             }
-            2 -> { // Preset Bookmark icon
+            2 -> {
                 drawRoundRect(
                     color = color,
                     topLeft = Offset(w * 0.24f, h * 0.14f),
@@ -2476,7 +2398,7 @@ private fun DockCanvasIcon(index: Int, color: Color, size: Dp) {
                 drawLine(color, Offset(w * 0.36f, h * 0.38f), Offset(w * 0.64f, h * 0.38f), 2.2f, StrokeCap.Round)
                 drawLine(color, Offset(w * 0.36f, h * 0.56f), Offset(w * 0.64f, h * 0.56f), 2.2f, StrokeCap.Round)
             }
-            3 -> { // Equalizer 3 Sliders icon
+            3 -> {
                 drawLine(color, Offset(w * 0.22f, h * 0.14f), Offset(w * 0.22f, h * 0.86f), 2.2f, StrokeCap.Round)
                 drawCircle(color, radius = w * 0.10f, center = Offset(w * 0.22f, h * 0.65f))
                 drawLine(color, Offset(w * 0.50f, h * 0.14f), Offset(w * 0.50f, h * 0.86f), 2.2f, StrokeCap.Round)
@@ -2484,7 +2406,7 @@ private fun DockCanvasIcon(index: Int, color: Color, size: Dp) {
                 drawLine(color, Offset(w * 0.78f, h * 0.14f), Offset(w * 0.78f, h * 0.86f), 2.2f, StrokeCap.Round)
                 drawCircle(color, radius = w * 0.10f, center = Offset(w * 0.78f, h * 0.58f))
             }
-            else -> { // Settings Gear icon
+            else -> {
                 drawCircle(color, radius = w * 0.22f, center = center, style = stroke)
                 for (i in 0 until 8) {
                     val rad = (i * 45.0) * (PI / 180.0)
