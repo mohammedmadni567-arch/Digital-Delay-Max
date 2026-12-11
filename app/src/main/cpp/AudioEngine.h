@@ -289,7 +289,7 @@ private:
     OnePoleSmoother mOutputGainSmoother;
     VocalChain mVocalChain;
     DualDelayEngine mDualDelay;
-    StereoReverbEngine mReverb;
+    ReverbEngine mReverb;
 
     // Smart Vocal Polish DSP State (Audio Thread Only)
     float mGateEnv = 0.0f;
