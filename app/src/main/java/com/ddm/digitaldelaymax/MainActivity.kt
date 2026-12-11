@@ -159,7 +159,7 @@ private object DdmColors {
     val darkCard = Color(0xFF1B1E24)
 }
 
-// ==================== 4-LANGUAGE LOCALIZATION (SETTINGS ONLY) ====================
+// ==================== 4-LANGUAGE LOCALIZATION ====================
 
 private enum class AppLang(val code: String, val nativeLabel: String) {
     HI("hi", "हिन्दी"),
@@ -206,11 +206,14 @@ private data class UiStrings(
     val micPanelTitle: String,
     val startMic: String,
     val stopMic: String,
+    val micModeTitle: String,
+    val tk600MicBtn: String,
+    val mobileMicBtn: String,
     val inputVol: String,
     val outputVol: String,
     val softBoost: String,
     val pingPongSpread: String,
-    val antiSeeti: String,
+    val bhumPunchTitle: String,
     val killEcho: String,
     val close: String,
     val recordingsTitle: String,
@@ -256,9 +259,12 @@ private fun getUiStrings(lang: AppLang): UiStrings = when (lang) {
         dockPreset = "PRESETS", dockEq = "EQ & REV", dockSettings = "SETTINGS",
         micPanelTitle = "Live Mic & Volume Control",
         startMic = "START LIVE MIC", stopMic = "STOP LIVE MIC",
+        micModeTitle = "Recording / Live Mic Mode",
+        tk600MicBtn = "JTS TK-600 Mic", mobileMicBtn = "Mobile Mic",
         inputVol = "Mic Input Volume", outputVol = "Master Output Volume",
-        softBoost = "Soft-Voice Loud Boost (Auto-Leveler)",
-        pingPongSpread = "Ping-Pong L ↔ R Separation", antiSeeti = "Anti-Seeti (Feedback Guard)",
+        softBoost = "Soft-Voice Loud Boost",
+        pingPongSpread = "Ping-Pong L ↔ R Separation",
+        bhumPunchTitle = "Stage Bass Punch (Bhum-Bhum)",
         killEcho = "Kill Echo", close = "Close",
         recordingsTitle = "My Studio WAV Recordings",
         noRecordings = "No recordings yet. Tap RECORD on pedal.",
@@ -286,9 +292,12 @@ private fun getUiStrings(lang: AppLang): UiStrings = when (lang) {
         dockPreset = "PRESET", dockEq = "EQ / REV", dockSettings = "SETTING",
         micPanelTitle = "Live Mic aur Volume Control",
         startMic = "LIVE MIC CHALU KAREIN", stopMic = "LIVE MIC BAND KAREIN",
+        micModeTitle = "Recording / Live Mic Chunein",
+        tk600MicBtn = "JTS TK-600 Mic", mobileMicBtn = "Mobile Mic",
         inputVol = "Mic Input Volume", outputVol = "Master Output Volume",
         softBoost = "Dhimi Awaaz Loud Boost",
-        pingPongSpread = "Ping-Pong L ↔ R Separation", antiSeeti = "Anti-Seeti (Speaker Protection)",
+        pingPongSpread = "Ping-Pong L ↔ R Separation",
+        bhumPunchTitle = "Stage Bass Punch (Bhum-Bhum)",
         killEcho = "Kill Echo", close = "Band",
         recordingsTitle = "Meri Studio WAV Recordings",
         noRecordings = "Abhi koi recording nahi hai. Pedal par RECORD dabayein.",
@@ -316,9 +325,12 @@ private fun getUiStrings(lang: AppLang): UiStrings = when (lang) {
         dockPreset = "پری سیٹ", dockEq = "ایکوالائزر", dockSettings = "سیٹنگز",
         micPanelTitle = "لائیو مائیک اور والیوم کنٹرول",
         startMic = "لائیو مائیک آن کریں", stopMic = "لائیو مائیک بند کریں",
+        micModeTitle = "ریکارڈنگ / لائیو مائیک منتخب کریں",
+        tk600MicBtn = "JTS TK-600 مائیک", mobileMicBtn = "موبائل مائیک",
         inputVol = "مائیک ان پٹ والیوم", outputVol = "ماسٹر آؤٹ پٹ والیوم",
-        softBoost = "دھیمی آواز تیز اور صاف بوسٹ",
-        pingPongSpread = "پنگ پونگ L ↔ R الگ پن", antiSeeti = "اینٹی سیٹی (اسپیکر حفاظت)",
+        softBoost = "دھیمی آواز تیز بوسٹ",
+        pingPongSpread = "پنگ پونگ L ↔ R الگ پن",
+        bhumPunchTitle = "اسٹیج بیس پنچ (بھم-بھم)",
         killEcho = "کل ایکو", close = "بند کریں",
         recordingsTitle = "میری اسٹوڈیو WAV ریکارڈنگز",
         noRecordings = "ابھی کوئی ریکارڈنگ نہیں۔ پیڈل پر ریکارڈ دبائیں۔",
@@ -346,9 +358,12 @@ private fun getUiStrings(lang: AppLang): UiStrings = when (lang) {
         dockPreset = "प्रीसेट", dockEq = "इक्वलाइज़र", dockSettings = "सेटिंग",
         micPanelTitle = "लाइव माइक और वॉल्यूम कंट्रोल",
         startMic = "लाइव माइक चालू करें", stopMic = "लाइव माइक बंद करें",
+        micModeTitle = "रिकॉर्डिंग / लाइव माइक चुनें",
+        tk600MicBtn = "JTS TK-600 माइक", mobileMicBtn = "मोबाइल माइक",
         inputVol = "माइक इनपुट वॉल्यूम", outputVol = "मास्टर आउटपुट वॉल्यूम",
-        softBoost = "धीमी आवाज़ लाउड और साफ़ बूस्ट",
-        pingPongSpread = "पिंग-पोंग L ↔ R सेपरेशन", antiSeeti = "एंटी-सीटी (स्पीकर प्रोटेक्शन)",
+        softBoost = "धीमी आवाज़ लाउड बूस्ट",
+        pingPongSpread = "पिंग-पोंग L ↔ R सेपरेशन",
+        bhumPunchTitle = "स्टेज बेस पंच (भुम-भुम)",
         killEcho = "किल इको", close = "बंद करें",
         recordingsTitle = "मेरी स्टूडियो WAV रिकॉर्डिंग",
         noRecordings = "अभी कोई रिकॉर्डिंग नहीं है। पेडल पर रिकॉर्ड दबाएं।",
@@ -481,6 +496,9 @@ private class DdmUiController(
     var backgroundAudioEnabled by mutableStateOf(uiPrefs.getBoolean("background_audio", true))
     var cableSafetyMuteEnabled by mutableStateOf(uiPrefs.getBoolean("cable_safety_mute", true))
 
+    // Hardware Mic Mode: true = JTS TK-600 Dynamic Mic (High-Gain Preamp), false = Mobile Mic
+    var isTk600MicMode by mutableStateOf(uiPrefs.getBoolean("tk600_mic_mode", true))
+
     var hasMicPermission by mutableStateOf(
         ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     )
@@ -496,18 +514,21 @@ private class DdmUiController(
     var sampleRate by mutableIntStateOf(48000)
     var burstFrames by mutableIntStateOf(192)
 
-    // Master & Vocal Polish States
+    // Master & Clean Vocal States
     var inputGain by mutableFloatStateOf(safeFloat(initialSession.inputGain, 1.20f).coerceIn(0f, 3.0f))
     var outputGain by mutableFloatStateOf(safeFloat(initialSession.outputGain, 1.15f).coerceIn(0f, 2.0f))
     var globalBypass by mutableStateOf(false)
     var controlsLocked by mutableStateOf(false)
 
     var softVoiceBoost by mutableFloatStateOf(safeFloat(initialSession.softVoiceBoost, 0.45f).coerceIn(0f, 1f))
-    var noiseGateEnabled by mutableStateOf(initialSession.noiseGateEnabled)
-    var noiseGateThreshDb by mutableFloatStateOf(safeFloat(initialSession.noiseGateThreshDb, -46f).coerceIn(-60f, -15f))
-    var deEsserAmount by mutableFloatStateOf(safeFloat(initialSession.deEsserAmount, 0.30f).coerceIn(0f, 1f))
-    var antiFeedbackEnabled by mutableStateOf(initialSession.antiFeedbackEnabled)
-    var vocalShine by mutableFloatStateOf(safeFloat(initialSession.vocalShine, 0.35f).coerceIn(0f, 1f))
+    // Stage PA Subwoofer "Bhum-Bhum" Punch (only fires on sudden loud jhatka words)
+    var stageBhumPunch by mutableFloatStateOf(
+        if (DdmProcessSession.liveState != null) {
+            safeFloat(initialSession.vocalShine, 0.45f).coerceIn(0f, 1f)
+        } else {
+            0.45f
+        }
+    )
 
     // Live Meters & Tap Flash
     var inputPeak by mutableFloatStateOf(0f)
@@ -523,14 +544,14 @@ private class DdmUiController(
     var selectedInputDeviceId by mutableIntStateOf(0)
     var selectedOutputDeviceId by mutableIntStateOf(0)
 
-    // Tap Tempo A & B (Direct clean ms / BPM)
+    // Tap Tempo A & B
     val tapManagerA = TapTempoManager(minDelayMs = 20f, maxDelayMs = 3200f, defaultDelayMs = initialSession.delayATimeMs)
     var tapStateA by mutableStateOf(tapManagerA.state)
 
     val tapManagerB = TapTempoManager(minDelayMs = 20f, maxDelayMs = 3200f, defaultDelayMs = initialSession.delayBTimeMs)
     var tapStateB by mutableStateOf(tapManagerB.state)
 
-    // EQ & Compressor
+    // 3-Band Vocal EQ & Studio Compressor
     var eqEnabled by mutableStateOf(initialSession.eqEnabled)
     var eqLowGainDb by mutableFloatStateOf(initialSession.eqLowGainDb)
     var eqMidFreqHz by mutableFloatStateOf(initialSession.eqMidFreqHz)
@@ -544,7 +565,7 @@ private class DdmUiController(
     var compReleaseMs by mutableFloatStateOf(initialSession.compReleaseMs)
     var compMakeupDb by mutableFloatStateOf(initialSession.compMakeupDb)
 
-    // Echo 1 (Delay A — Full 1.0f channel gain so E. LEVEL gives authentic BOSS DD-6 loudness)
+    // Echo 1 (Delay A)
     var delayAEnabled by mutableStateOf(initialSession.delayAEnabled)
     var delayAMode by mutableIntStateOf(initialSession.delayAMode.coerceIn(0, 8))
     var delayATimeMs by mutableFloatStateOf(initialSession.delayATimeMs)
@@ -553,7 +574,7 @@ private class DdmUiController(
     var delayATone by mutableFloatStateOf(initialSession.delayATone)
     var delayAPan by mutableFloatStateOf(initialSession.delayAPan)
 
-    // Echo 2 (Delay B — Only active when DUAL is ON)
+    // Echo 2 (Delay B)
     var delayBEnabled by mutableStateOf(initialSession.delayBEnabled)
     var delayBMode by mutableIntStateOf(initialSession.delayBMode.coerceIn(0, 8))
     var delayBTimeMs by mutableFloatStateOf(initialSession.delayBTimeMs)
@@ -608,12 +629,18 @@ private class DdmUiController(
     var lastDetectedKey by mutableStateOf("None")
     var footswitchVersion by mutableIntStateOf(0)
 
+    fun setMicMode(useTk600: Boolean) {
+        isTk600MicMode = useTk600
+        uiPrefs.edit().putBoolean("tk600_mic_mode", useTk600).apply()
+        NativeAudioBridge.setNoiseGateEnabled(useTk600)
+    }
+
     fun currentSessionSnapshot(name: String = "Live Session", id: String = activePresetId): DdmPreset = DdmPreset(
         id = id, name = name, isFactory = false,
         inputGain = inputGain, outputGain = outputGain,
-        softVoiceBoost = softVoiceBoost, noiseGateEnabled = noiseGateEnabled,
-        noiseGateThreshDb = noiseGateThreshDb, deEsserAmount = deEsserAmount,
-        antiFeedbackEnabled = antiFeedbackEnabled, vocalShine = vocalShine,
+        softVoiceBoost = softVoiceBoost, noiseGateEnabled = isTk600MicMode,
+        noiseGateThreshDb = -46f, deEsserAmount = 0f,
+        antiFeedbackEnabled = false, vocalShine = stageBhumPunch,
         eqEnabled = eqEnabled, eqLowGainDb = eqLowGainDb, eqMidFreqHz = eqMidFreqHz,
         eqMidGainDb = eqMidGainDb, eqHighGainDb = eqHighGainDb,
         compEnabled = compEnabled, compThresholdDb = compThresholdDb, compRatio = compRatio,
@@ -636,11 +663,13 @@ private class DdmUiController(
         NativeAudioBridge.setBypass(globalBypass)
 
         NativeAudioBridge.setSoftVoiceBoost(softVoiceBoost)
-        NativeAudioBridge.setNoiseGateEnabled(noiseGateEnabled)
-        NativeAudioBridge.setNoiseGateThreshold(noiseGateThreshDb)
-        NativeAudioBridge.setDeEsserAmount(deEsserAmount)
-        NativeAudioBridge.setAntiFeedbackEnabled(antiFeedbackEnabled)
-        NativeAudioBridge.setVocalShine(vocalShine)
+        // Native mapping: noiseGateEnabled -> Mic Mode (true=JTS TK-600, false=Mobile Mic)
+        NativeAudioBridge.setNoiseGateEnabled(isTk600MicMode)
+        NativeAudioBridge.setNoiseGateThreshold(-46f)
+        NativeAudioBridge.setDeEsserAmount(0f)
+        NativeAudioBridge.setAntiFeedbackEnabled(false)
+        // Native mapping: vocalShine -> Stage PA Subwoofer "Bhum-Bhum" Punch
+        NativeAudioBridge.setVocalShine(stageBhumPunch)
 
         NativeAudioBridge.setEqEnabled(eqEnabled)
         NativeAudioBridge.setEqLowGain(eqLowGainDb)
@@ -784,11 +813,6 @@ private class DdmUiController(
         inputGain = safeFloat(preset.inputGain, 1.20f).coerceIn(0f, 3.0f)
         outputGain = safeFloat(preset.outputGain, 1.15f).coerceIn(0f, 2.0f)
         softVoiceBoost = preset.softVoiceBoost
-        noiseGateEnabled = preset.noiseGateEnabled
-        noiseGateThreshDb = preset.noiseGateThreshDb
-        deEsserAmount = preset.deEsserAmount
-        antiFeedbackEnabled = preset.antiFeedbackEnabled
-        vocalShine = preset.vocalShine
 
         eqEnabled = preset.eqEnabled
         eqLowGainDb = preset.eqLowGainDb
@@ -952,8 +976,7 @@ fun DigitalDelayMaxApp(
 
     // Keep live state in RAM only (stays exact when leaving app; refreshes fresh when removed from Recents)
     LaunchedEffect(
-        state.inputGain, state.outputGain, state.softVoiceBoost, state.noiseGateEnabled, state.noiseGateThreshDb,
-        state.deEsserAmount, state.antiFeedbackEnabled, state.vocalShine,
+        state.inputGain, state.outputGain, state.softVoiceBoost, state.isTk600MicMode, state.stageBhumPunch,
         state.eqEnabled, state.eqLowGainDb, state.eqMidFreqHz, state.eqMidGainDb, state.eqHighGainDb,
         state.compEnabled, state.compThresholdDb, state.compRatio, state.compMakeupDb,
         state.delayAMode, state.delayATimeMs, state.delayAFeedback, state.delayATone,
@@ -1073,7 +1096,7 @@ fun DigitalDelayMaxApp(
                             onPickFile = { filePickerLauncher.launch(arrayOf("audio/*")) }
                         )
                         2 -> PresetsTab(state = state, s = s)
-                        3 -> EqAndReverbTab(state = state)
+                        3 -> EqAndReverbTab(state = state, s = s)
                         else -> SettingsTab(state = state, s = s)
                     }
                 }
@@ -1090,7 +1113,7 @@ fun DigitalDelayMaxApp(
     RenameAndBrandDialogs(state = state, s = s)
 }
 
-// ==================== TAB 1: FULL-SCREEN PEDAL SCREEN ====================
+// ==================== TAB 1: FULL-SCREEN PEDAL SCREEN (100% SAME UI) ====================
 
 @Composable
 private fun PedalMainScreen(
@@ -1342,6 +1365,7 @@ private fun PedalTopFaceplate(state: DdmUiController, s: UiStrings) {
         }
 
         // Status Line
+        val micTag = if (state.isTk600MicMode) "TK-600" else "MOBILE"
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1349,9 +1373,9 @@ private fun PedalTopFaceplate(state: DdmUiController, s: UiStrings) {
         ) {
             Text(
                 text = state.micStatusNote ?: when {
-                    state.isRecording -> "● REC ${formatDurationMs(state.recordingDurationMs)} • 48kHz Stereo WAV"
-                    state.isRunning -> "LIVE • ${state.sampleRate} Hz • ${if (state.pingPong) "PING-PONG" else "STEREO"}"
-                    else -> "Tap '${s.dockMic}' below to start Mic"
+                    state.isRecording -> "● REC ${formatDurationMs(state.recordingDurationMs)} • $micTag • WAV"
+                    state.isRunning -> "LIVE • $micTag • ${if (state.pingPong) "PING-PONG" else "STEREO"}"
+                    else -> "[$micTag] Tap '${s.dockMic}' below to start Mic"
                 },
                 color = when {
                     state.micStatusNote != null -> Color(0xFFF87171)
@@ -1395,7 +1419,7 @@ private fun PedalMidControls(state: DdmUiController, s: UiStrings) {
         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
         verticalArrangement = Arrangement.spacedBy(if (state.delayBEnabled) 8.dp else 11.dp)
     ) {
-        // Row 1: RECORD (48kHz Stereo WAV) & PING-PONG (Crisp L <-> R)
+        // Row 1: RECORD (48kHz Stereo WAV) & PING-PONG (Same Revolving L <-> R)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1690,7 +1714,79 @@ private fun PedalTapTempoPad(
     }
 }
 
-// ==================== TAB 2: RECORDINGS & AUDIO FILE PLAYER ====================
+// ==================== SHARED MIC MODE SELECTOR (TK-600 vs MOBILE MIC) ====================
+
+@Composable
+private fun MicModeSelectorCard(state: DdmUiController, s: UiStrings) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF232830))
+            .border(1.dp, Color(0xFF363D49), RoundedCornerShape(12.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(s.micModeTitle, color = DdmColors.cyanText, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        if (state.isTk600MicMode) Brush.horizontalGradient(listOf(DdmColors.brightBlue, DdmColors.royalBlue))
+                        else Brush.horizontalGradient(listOf(Color(0xFF1A1E24), Color(0xFF1A1E24)))
+                    )
+                    .border(
+                        1.2.dp,
+                        if (state.isTk600MicMode) DdmColors.cyanText else Color(0xFF3E4552),
+                        RoundedCornerShape(10.dp)
+                    )
+                    .clickable { state.setMicMode(true) },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = s.tk600MicBtn,
+                    color = if (state.isTk600MicMode) Color.White else Color(0xFF9CA3AF),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        if (!state.isTk600MicMode) Brush.horizontalGradient(listOf(Color(0xFF16A34A), Color(0xFF15803D)))
+                        else Brush.horizontalGradient(listOf(Color(0xFF1A1E24), Color(0xFF1A1E24)))
+                    )
+                    .border(
+                        1.2.dp,
+                        if (!state.isTk600MicMode) Color(0xFF86EFAC) else Color(0xFF3E4552),
+                        RoundedCornerShape(10.dp)
+                    )
+                    .clickable { state.setMicMode(false) },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = s.mobileMicBtn,
+                    color = if (!state.isTk600MicMode) Color.White else Color(0xFF9CA3AF),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+// ==================== TAB 2: RECORDINGS, MIC MODE & AUDIO FILE PLAYER ====================
 
 @Composable
 private fun RecordingsAndFileTab(
@@ -1706,6 +1802,11 @@ private fun RecordingsAndFileTab(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // 1-Tap Recording Mic Selector (JTS TK-600 Dynamic Mic vs Mobile Mic)
+        MicModeSelectorCard(state = state, s = s)
+
+        SimpleDivider()
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2044,10 +2145,10 @@ private fun PresetsTab(state: DdmUiController, s: UiStrings) {
     }
 }
 
-// ==================== TAB 4: EQ + VOCAL SHINE + COMP + GATE + DE-ESSER + REVERB ====================
+// ==================== TAB 4: CLEAN EQ + STAGE BHUM-BHUM + COMP + REVERB ====================
 
 @Composable
-private fun EqAndReverbTab(state: DdmUiController) {
+private fun EqAndReverbTab(state: DdmUiController, s: UiStrings) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2057,11 +2158,8 @@ private fun EqAndReverbTab(state: DdmUiController) {
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("3-Band Vocal EQ & Shine", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Text("3-Band Vocal EQ", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             Switch(checked = state.eqEnabled, onCheckedChange = { state.eqEnabled = it; NativeAudioBridge.setEqEnabled(it) })
-        }
-        ParameterSlider("Vocal Shine (Khanak): ${safeRound(state.vocalShine * 100f)}%", state.vocalShine, 0f..1f, DdmColors.cyanText) {
-            state.vocalShine = it; NativeAudioBridge.setVocalShine(it)
         }
         ParameterSlider("Low / Bass (180 Hz): ${String.format(Locale.US, "%.1f", state.eqLowGainDb)} dB", state.eqLowGainDb, -12f..12f, DdmColors.ledGreen) {
             state.eqLowGainDb = it; NativeAudioBridge.setEqLowGain(it)
@@ -2078,17 +2176,15 @@ private fun EqAndReverbTab(state: DdmUiController) {
 
         SimpleDivider()
 
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Smart Noise Gate & De-Esser", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-            Switch(checked = state.noiseGateEnabled, onCheckedChange = { state.noiseGateEnabled = it; NativeAudioBridge.setNoiseGateEnabled(it) })
-        }
-        if (state.noiseGateEnabled) {
-            ParameterSlider("Noise Gate Threshold: ${safeRound(state.noiseGateThreshDb, -46)} dB", state.noiseGateThreshDb, -60f..-20f, DdmColors.brightBlue) {
-                state.noiseGateThreshDb = it; NativeAudioBridge.setNoiseGateThreshold(it)
-            }
-        }
-        ParameterSlider("Soft De-Esser (S / Sh Control): ${safeRound(state.deEsserAmount * 100f)}%", state.deEsserAmount, 0f..1f, DdmColors.brightBlue) {
-            state.deEsserAmount = it; NativeAudioBridge.setDeEsserAmount(it)
+        // Stage PA Subwoofer "Bhum-Bhum" Punch (ONLY on sudden loud jhatka words, zero bass on normal voice)
+        ParameterSlider(
+            label = "${s.bhumPunchTitle}: ${safeRound(state.stageBhumPunch * 100f)}%",
+            value = state.stageBhumPunch,
+            range = 0f..1f,
+            accentColor = DdmColors.amberGold
+        ) {
+            state.stageBhumPunch = it
+            NativeAudioBridge.setVocalShine(it)
         }
 
         SimpleDivider()
@@ -2393,6 +2489,7 @@ private fun MicControlPopupSheet(state: DdmUiController, s: UiStrings) {
                 .background(DdmColors.darkCard)
                 .border(1.5.dp, DdmColors.cyanText, RoundedCornerShape(20.dp))
                 .clickable(enabled = false) {}
+                .verticalScroll(rememberScrollState())
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -2426,6 +2523,9 @@ private fun MicControlPopupSheet(state: DdmUiController, s: UiStrings) {
                 }
             }
 
+            // 1-Tap Mic Mode Switch (JTS TK-600 vs Mobile Mic)
+            MicModeSelectorCard(state = state, s = s)
+
             ParameterSlider("${s.inputVol}: ${safeRound(state.inputGain * 100f)}%", state.inputGain, 0f..3.0f, DdmColors.ledGreen) {
                 state.inputGain = it; NativeAudioBridge.setInputGain(it)
             }
@@ -2435,11 +2535,11 @@ private fun MicControlPopupSheet(state: DdmUiController, s: UiStrings) {
             ParameterSlider("${s.softBoost}: ${safeRound(state.softVoiceBoost * 100f)}%", state.softVoiceBoost, 0f..1f, DdmColors.amberGold) {
                 state.softVoiceBoost = it; NativeAudioBridge.setSoftVoiceBoost(it)
             }
+            ParameterSlider("${s.bhumPunchTitle}: ${safeRound(state.stageBhumPunch * 100f)}%", state.stageBhumPunch, 0f..1f, DdmColors.amberGold) {
+                state.stageBhumPunch = it; NativeAudioBridge.setVocalShine(it)
+            }
             ParameterSlider("${s.pingPongSpread}: ${safeRound(state.orbitDepth * 100f)}%", state.orbitDepth, 0f..1f, DdmColors.cyanText) {
                 state.orbitDepth = it; NativeAudioBridge.setOrbitDepth(it)
-            }
-            SettingsToggleRow(s.antiSeeti, state.antiFeedbackEnabled, Color(0xFFF87171)) {
-                state.antiFeedbackEnabled = it; NativeAudioBridge.setAntiFeedbackEnabled(it)
             }
         }
     }
@@ -2498,8 +2598,9 @@ private fun RenameAndBrandDialogs(state: DdmUiController, s: UiStrings) {
             text = {
                 Text(
                     text = "Engine: Ultra-Low Latency C++ Oboe DSP\n" +
-                        "Modes: 9-Mode BOSS DD-6 + Crisp Ping-Pong\n" +
-                        "Dual Echo: Independent 9-Mode Stereo Layers\n" +
+                        "Mic Mode: ${if (state.isTk600MicMode) "JTS TK-600 Dynamic" else "Mobile Mic"}\n" +
+                        "Modes: 9-Mode BOSS DD-6 + Revolving Ping-Pong\n" +
+                        "Stage Punch: Transient Sub-Bass Bhum-Bhum\n" +
                         "Recording: 48kHz Mastered Stereo WAV Studio\n" +
                         "Sample Rate: ${state.sampleRate} Hz | Burst: ${state.burstFrames} frames",
                     color = Color(0xFFE5E7EB),
