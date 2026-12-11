@@ -52,10 +52,17 @@ void writeWavHeader(std::ofstream& out, uint32_t sampleRate, uint16_t channels, 
     out.write("data", 4);
     writeLe32(out, dataBytes);
 }
+
+inline float sanitizeSample(float x) {
+    if (!std::isfinite(x) || std::fabs(x) < 1e-20f) {
+        return 0.0f;
+    }
+    return x;
+}
 } // namespace
 
 AudioEngine::AudioEngine() {
-    mInputScratch.resize(kMaxBufferFrames * 2, 0.0f);
+    mInputScratch.resize(kMaxBufferFrames * 4, 0.0f);
     mRecRingBuffer.resize(kRecRingFloats, 0.0f);
 }
 
@@ -123,12 +130,12 @@ bool AudioEngine::start(int32_t requestedSampleRate, int32_t inputDeviceId, int3
 }
 
 bool AudioEngine::openStreamsLocked() {
-    // Ultra-Low-Latency Output Stream with automatic Exclusive -> Shared fallback
-    auto tryOpenOutput = [&](oboe::PerformanceMode perfMode, oboe::SharingMode shareMode, int32_t deviceId) -> oboe::Result {
+    // Rock-solid Low-Latency Shared mode (prevents Android notifications/system sounds from killing the stream)
+    auto tryOpenOutput = [&](oboe::PerformanceMode perfMode, int32_t deviceId) -> oboe::Result {
         oboe::AudioStreamBuilder outBuilder;
         outBuilder.setDirection(oboe::Direction::Output)
             ->setPerformanceMode(perfMode)
-            ->setSharingMode(shareMode)
+            ->setSharingMode(oboe::SharingMode::Shared)
             ->setFormat(oboe::AudioFormat::Float)
             ->setChannelCount(oboe::ChannelCount::Stereo)
             ->setUsage(oboe::Usage::Media)
@@ -145,15 +152,12 @@ bool AudioEngine::openStreamsLocked() {
         return outBuilder.openStream(mOutputStream);
     };
 
-    oboe::Result outResult = tryOpenOutput(oboe::PerformanceMode::LowLatency, oboe::SharingMode::Exclusive, mOutputDeviceId);
-    if (outResult != oboe::Result::OK) {
-        outResult = tryOpenOutput(oboe::PerformanceMode::LowLatency, oboe::SharingMode::Shared, mOutputDeviceId);
-    }
+    oboe::Result outResult = tryOpenOutput(oboe::PerformanceMode::LowLatency, mOutputDeviceId);
     if (outResult != oboe::Result::OK && mOutputDeviceId != oboe::kUnspecified) {
-        outResult = tryOpenOutput(oboe::PerformanceMode::LowLatency, oboe::SharingMode::Shared, oboe::kUnspecified);
+        outResult = tryOpenOutput(oboe::PerformanceMode::LowLatency, oboe::kUnspecified);
     }
     if (outResult != oboe::Result::OK) {
-        outResult = tryOpenOutput(oboe::PerformanceMode::None, oboe::SharingMode::Shared, oboe::kUnspecified);
+        outResult = tryOpenOutput(oboe::PerformanceMode::None, oboe::kUnspecified);
     }
     if (outResult != oboe::Result::OK || !mOutputStream) {
         LOGE("Output stream open failed: %s", oboe::convertToText(outResult));
@@ -162,11 +166,11 @@ bool AudioEngine::openStreamsLocked() {
 
     int32_t actualRate = mOutputStream->getSampleRate();
     int32_t burstFrames = mOutputStream->getFramesPerBurst();
-    mOutputChannelCount = mOutputStream->getChannelCount();
+    mOutputChannelCount = std::max(1, mOutputStream->getChannelCount());
 
-    // Minimum glitch-free hardware burst size for instant live voice response
+    // 2x hardware burst = ultra-low latency + zero underrun disconnects during long Mehfil sessions
     if (burstFrames > 0) {
-        const int32_t targetBuffer = (burstFrames >= 192) ? burstFrames : (burstFrames * 2);
+        const int32_t targetBuffer = burstFrames * 2;
         mOutputStream->setBufferSizeInFrames(targetBuffer);
     }
 
@@ -185,12 +189,12 @@ bool AudioEngine::openStreamsLocked() {
     mDualDelay.prepare(sampleRateFloat);
     mReverb.prepare(sampleRateFloat);
 
-    // Ultra-Low-Latency Input Stream with automatic VoicePerformance -> VoiceRecognition -> Generic fallback
-    auto tryOpenInput = [&](oboe::PerformanceMode perfMode, oboe::SharingMode shareMode, oboe::InputPreset preset, int32_t deviceId) -> oboe::Result {
+    // Rock-solid Low-Latency Shared Input Stream
+    auto tryOpenInput = [&](oboe::PerformanceMode perfMode, oboe::InputPreset preset, int32_t deviceId) -> oboe::Result {
         oboe::AudioStreamBuilder inBuilder;
         inBuilder.setDirection(oboe::Direction::Input)
             ->setPerformanceMode(perfMode)
-            ->setSharingMode(shareMode)
+            ->setSharingMode(oboe::SharingMode::Shared)
             ->setFormat(oboe::AudioFormat::Float)
             ->setChannelCount(oboe::ChannelCount::Mono)
             ->setSampleRate(actualRate)
@@ -203,21 +207,18 @@ bool AudioEngine::openStreamsLocked() {
         return inBuilder.openStream(mInputStream);
     };
 
-    oboe::Result inResult = tryOpenInput(oboe::PerformanceMode::LowLatency, oboe::SharingMode::Exclusive, oboe::InputPreset::VoicePerformance, mInputDeviceId);
+    oboe::Result inResult = tryOpenInput(oboe::PerformanceMode::LowLatency, oboe::InputPreset::VoicePerformance, mInputDeviceId);
     if (inResult != oboe::Result::OK) {
-        inResult = tryOpenInput(oboe::PerformanceMode::LowLatency, oboe::SharingMode::Shared, oboe::InputPreset::VoicePerformance, mInputDeviceId);
+        inResult = tryOpenInput(oboe::PerformanceMode::LowLatency, oboe::InputPreset::VoiceRecognition, mInputDeviceId);
     }
     if (inResult != oboe::Result::OK) {
-        inResult = tryOpenInput(oboe::PerformanceMode::LowLatency, oboe::SharingMode::Shared, oboe::InputPreset::VoiceRecognition, mInputDeviceId);
-    }
-    if (inResult != oboe::Result::OK) {
-        inResult = tryOpenInput(oboe::PerformanceMode::LowLatency, oboe::SharingMode::Shared, oboe::InputPreset::Generic, mInputDeviceId);
+        inResult = tryOpenInput(oboe::PerformanceMode::LowLatency, oboe::InputPreset::Generic, mInputDeviceId);
     }
     if (inResult != oboe::Result::OK && mInputDeviceId != oboe::kUnspecified) {
-        inResult = tryOpenInput(oboe::PerformanceMode::LowLatency, oboe::SharingMode::Shared, oboe::InputPreset::Generic, oboe::kUnspecified);
+        inResult = tryOpenInput(oboe::PerformanceMode::LowLatency, oboe::InputPreset::Generic, oboe::kUnspecified);
     }
     if (inResult != oboe::Result::OK) {
-        inResult = tryOpenInput(oboe::PerformanceMode::None, oboe::SharingMode::Shared, oboe::InputPreset::Generic, oboe::kUnspecified);
+        inResult = tryOpenInput(oboe::PerformanceMode::None, oboe::InputPreset::Generic, oboe::kUnspecified);
     }
 
     if (inResult != oboe::Result::OK || !mInputStream) {
@@ -231,6 +232,7 @@ bool AudioEngine::openStreamsLocked() {
 
     // Flag immediate input buffer auto-drain on first callback to kill startup latency drift
     mDrainInputPending.store(true, std::memory_order_relaxed);
+    mIsRunning.store(true, std::memory_order_release);
 
     oboe::Result startIn = mInputStream->requestStart();
     oboe::Result startOut = mOutputStream->requestStart();
@@ -242,14 +244,13 @@ bool AudioEngine::openStreamsLocked() {
         return false;
     }
 
-    mIsRunning.store(true, std::memory_order_relaxed);
-    LOGI("DDM Pro Engine Started | Rate=%d Hz | Burst=%d | InCh=%d | OutCh=%d",
+    LOGI("DDM Pro Engine Started (Shared Stable) | Rate=%d Hz | Burst=%d | InCh=%d | OutCh=%d",
          actualRate, burstFrames, mInputChannelCount, mOutputChannelCount);
     return true;
 }
 
 void AudioEngine::closeStreamsLocked() {
-    mIsRunning.store(false, std::memory_order_relaxed);
+    mIsRunning.store(false, std::memory_order_release);
 
     if (mOutputStream) {
         mOutputStream->stop();
@@ -512,7 +513,6 @@ bool AudioEngine::startRecording(const std::string& filePath) {
 
     if (filePath.empty()) return false;
 
-    // Quick test that file path is writable
     {
         std::ofstream testOut(filePath, std::ios::binary | std::ios::trunc);
         if (!testOut.is_open()) {
@@ -576,7 +576,7 @@ void AudioEngine::recorderThreadLoop(std::string filePath, int32_t sampleRate) {
 
         pcmChunk.clear();
         while (readPos != writePos && pcmChunk.size() < 4096) {
-            const float sample = std::clamp(mRecRingBuffer[readPos], -1.0f, 1.0f);
+            const float sample = std::clamp(sanitizeSample(mRecRingBuffer[readPos]), -1.0f, 1.0f);
             const int16_t pcm = static_cast<int16_t>(std::lrintf(sample * 32767.0f));
             pcmChunk.push_back(pcm);
             readPos = (readPos + 1) & kRecRingMask;
@@ -601,21 +601,21 @@ void AudioEngine::recorderThreadLoop(std::string filePath, int32_t sampleRate) {
 }
 
 inline float AudioEngine::brickwallLimit(float sample) {
-    // Transparent mastering limiter: keeps loud Naat aalaap crystal clear with zero harsh distortion
+    sample = sanitizeSample(sample);
+    // Punchy mastering limiter: preserves loud stereo echo up to 0.94 before transparent protection
     const float absVal = std::fabs(sample);
     if (absVal > mLimiterEnv) {
-        mLimiterEnv += 0.35f * (absVal - mLimiterEnv);
+        mLimiterEnv += 0.30f * (absVal - mLimiterEnv);
     } else {
-        mLimiterEnv += 0.0012f * (absVal - mLimiterEnv);
+        mLimiterEnv += 0.0020f * (absVal - mLimiterEnv);
     }
 
     float limited = sample;
-    if (mLimiterEnv > 0.88f) {
-        const float gain = 0.88f / mLimiterEnv;
-        limited *= gain;
+    if (mLimiterEnv > 0.94f) {
+        limited *= (0.94f / mLimiterEnv);
     }
 
-    if (limited > 0.96f || limited < -0.96f) {
+    if (limited > 0.98f || limited < -0.98f) {
         limited = std::tanh(limited);
     }
     return limited;
@@ -627,28 +627,40 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
     int32_t numFrames) {
 
     auto* output = static_cast<float*>(audioData);
-    const int32_t framesToProcess = std::min(numFrames, kMaxBufferFrames);
-
-    if (!mInputStream) {
-        std::fill(output, output + (numFrames * mOutputChannelCount), 0.0f);
+    if (output == nullptr || numFrames <= 0) {
         return oboe::DataCallbackResult::Continue;
     }
 
-    // Drain any stale startup input buffer once so live mic latency stays ultra-low
+    const int32_t outCh = std::max(1, mOutputChannelCount);
+    const int32_t inCh = std::max(1, mInputChannelCount);
+
+    if (!mIsRunning.load(std::memory_order_acquire) || !mInputStream) {
+        std::fill(output, output + (numFrames * outCh), 0.0f);
+        return oboe::DataCallbackResult::Continue;
+    }
+
+    const int32_t maxScratchFrames = static_cast<int32_t>(mInputScratch.size()) / inCh;
+    const int32_t framesToProcess = std::min({numFrames, kMaxBufferFrames, maxScratchFrames});
+    if (framesToProcess <= 0) {
+        std::fill(output, output + (numFrames * outCh), 0.0f);
+        return oboe::DataCallbackResult::Continue;
+    }
+
+    // Drain stale startup input buffer once so live mic latency stays ultra-low
     if (mDrainInputPending.exchange(false, std::memory_order_relaxed)) {
-        for (int flushTry = 0; flushTry < 16; ++flushTry) {
+        for (int flushTry = 0; flushTry < 12; ++flushTry) {
             auto flushed = mInputStream->read(mInputScratch.data(), framesToProcess, 0);
             if (!flushed || flushed.value() <= 0) break;
         }
     }
 
     auto readResult = mInputStream->read(mInputScratch.data(), framesToProcess, 0);
-    int32_t framesRead = readResult ? readResult.value() : 0;
+    int32_t framesRead = (readResult && readResult.value() > 0) ? std::min(readResult.value(), framesToProcess) : 0;
 
     if (framesRead < framesToProcess) {
         std::fill(
-            mInputScratch.begin() + (framesRead * mInputChannelCount),
-            mInputScratch.begin() + (framesToProcess * mInputChannelCount),
+            mInputScratch.begin() + (framesRead * inCh),
+            mInputScratch.begin() + (framesToProcess * inCh),
             0.0f
         );
     }
@@ -762,13 +774,13 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         const float inGain = mInputGainSmoother.process();
         const float outGain = mOutputGainSmoother.process();
 
-        float inL = mInputScratch[i * mInputChannelCount] * inGain;
-        float inR = ((mInputChannelCount > 1) ? mInputScratch[i * mInputChannelCount + 1] : mInputScratch[i * mInputChannelCount]) * inGain;
+        float inL = sanitizeSample(mInputScratch[i * inCh]) * inGain;
+        float inR = sanitizeSample((inCh > 1) ? mInputScratch[i * inCh + 1] : mInputScratch[i * inCh]) * inGain;
 
         const float rawAbs = std::max(std::fabs(inL), std::fabs(inR));
         localInPeak = std::max(localInPeak, rawAbs);
 
-        // 1. Smart Noise Gate (silences fan/hiss only during pauses)
+        // 1. Smart Noise Gate
         if (gateEnabled) {
             if (rawAbs > mGateEnv) {
                 mGateEnv += gateAtk * (rawAbs - mGateEnv);
@@ -783,7 +795,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
             inR *= mGateGain;
         }
 
-        // 2. Smart Soft-Voice Auto-Leveler (lifts quiet singing loud & clear without boosting noise or clipping loud aalaap)
+        // 2. Smart Soft-Voice Auto-Leveler
         if (softBoost > 0.01f) {
             const float gatedAbs = std::max(std::fabs(inL), std::fabs(inR));
             if (gatedAbs > mLevelerEnv) {
@@ -795,7 +807,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
             float targetLvlGain = 1.0f;
             if (mLevelerEnv > (gateThreshLin * 1.4f)) {
                 const float desiredLevel = 0.24f + softBoost * 0.14f;
-                const float maxLift = 1.0f + softBoost * 2.6f; // Up to ~3.6x clean lift on soft voice
+                const float maxLift = 1.0f + softBoost * 2.6f;
                 targetLvlGain = std::clamp(desiredLevel / std::max(mLevelerEnv, 0.012f), 1.0f, maxLift);
             }
             mLevelerGain += ((targetLvlGain < mLevelerGain) ? lvlAtk : lvlRel) * (targetLvlGain - mLevelerGain);
@@ -817,7 +829,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
             mVocalChain.processSample(procL, procR, procL, procR);
         }
 
-        // 5. Vocal Shine (Studio Khanak) & Soft De-Esser (tames harsh s/sh)
+        // 5. Vocal Shine & Soft De-Esser
         if (!globalBypass) {
             if (shineAmt > 0.01f) {
                 procL = mShineFilterL.process(procL);
@@ -839,13 +851,13 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
             }
         }
 
-        // 6. Dual Delay Engine (ALWAYS processed so Bypass has Smooth Natural Tails!)
+        // 6. Dual Delay Engine (Always processed so Bypass has Smooth Natural Tails)
         mDualDelay.processSample(procL, procR, procL, procR);
 
         // 7. Stereo Hall / Plate / Room Reverb
         mReverb.processSample(procL, procR, procL, procR);
 
-        // 8. Master Output Gain + Transparent Brickwall Limiter (zero clipping / zero distortion)
+        // 8. Master Output Gain + Transparent Limiter
         procL *= outGain;
         procR *= outGain;
 
@@ -858,9 +870,9 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
 
         localOutPeak = std::max(localOutPeak, std::max(std::fabs(procL), std::fabs(procR)));
 
-        output[i * mOutputChannelCount] = procL;
-        if (mOutputChannelCount > 1) {
-            output[i * mOutputChannelCount + 1] = procR;
+        output[i * outCh] = procL;
+        if (outCh > 1) {
+            output[i * outCh + 1] = procR;
         }
 
         // 9. Lock-Free Stereo Capture to WAV Recording Ring Buffer
@@ -881,8 +893,8 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
 
     if (numFrames > framesToProcess) {
         std::fill(
-            output + (framesToProcess * mOutputChannelCount),
-            output + (numFrames * mOutputChannelCount),
+            output + (framesToProcess * outCh),
+            output + (numFrames * outCh),
             0.0f
         );
     }
@@ -896,14 +908,28 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
 }
 
 void AudioEngine::onErrorAfterClose(oboe::AudioStream* audioStream, oboe::Result error) {
-    LOGE("Audio stream error: %s", oboe::convertToText(error));
-    if (error == oboe::Result::ErrorDisconnected && mShouldRun.load(std::memory_order_relaxed)) {
-        std::lock_guard<std::mutex> lock(mEngineMutex);
-        if (mShouldRun.load(std::memory_order_relaxed)) {
-            closeStreamsLocked();
-            openStreamsLocked();
-        }
+    LOGE("Audio stream disconnected: %s — scheduling safe async reconnect", oboe::convertToText(error));
+    if (!mShouldRun.load(std::memory_order_relaxed)) {
+        return;
     }
+
+    // Never close/reopen streams directly inside Oboe's error callback (prevents deadlock/SIGABRT crash)
+    static std::atomic<bool> sReconnectInFlight{false};
+    if (sReconnectInFlight.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+
+    std::thread([this]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(160));
+        {
+            std::lock_guard<std::mutex> lock(mEngineMutex);
+            if (mShouldRun.load(std::memory_order_relaxed)) {
+                closeStreamsLocked();
+                openStreamsLocked();
+            }
+        }
+        sReconnectInFlight.store(false, std::memory_order_release);
+    }).detach();
 }
 
 } // namespace ddm
