@@ -1,117 +1,123 @@
-#ifndef DDM_REVERB_ENGINE_H
-#define DDM_REVERB_ENGINE_H
+#ifndef DDM_DELAY_ENGINE_H
+#define DDM_DELAY_ENGINE_H
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <vector>
 
+#include "Smoother.h"
+
 namespace ddm {
 
-struct ReverbParams {
+struct DelayChannelParams {
     bool enabled = true;
-    int32_t mode = 0; // 0 = Hall, 1 = Plate, 2 = Room
-    float roomSize = 0.72f;
-    float damping = 0.38f;
-    float preDelayMs = 28.0f;
-    float lowCutHz = 130.0f;
-    float width = 1.10f;
-    float mix = 0.22f;
+    int32_t mode = 2; // 0..8 (50, 200, 800, 3.2s, ANLG, TAPE, MOD, WARM, DUCK)
+    float delayTimeMs = 390.0f;
+    float feedback = 0.48f;
+    float mix = 1.0f;
+    float tone = 0.88f;
+    float pan = 0.0f;
 };
 
-class ReverbEngine {
+class DualDelayEngine {
 public:
-    static constexpr int kNumCombs = 8;
-    static constexpr int kNumAllpasses = 4;
+    static constexpr float kMaxDelayMs = 3250.0f;
 
     void prepare(float sampleRate);
     void clear();
-    void setParams(const ReverbParams& params);
+
+    void setDelayAParams(const DelayChannelParams& params);
+    void setDelayBParams(const DelayChannelParams& params);
+
+    void setGlobalParams(
+        bool bypass,
+        bool pingPong,
+        bool holdLoop,
+        float masterMix,
+        float lowCutHz,
+        float highCutHz,
+        float stereoWidth,
+        float orbitDepth
+    );
+
     void processSample(float inL, float inR, float& outL, float& outR);
 
 private:
-    struct CombFilter {
-        std::vector<float> buffer;
-        int index = 0;
-        float filterStore = 0.0f;
-
-        void resize(int size) {
-            buffer.assign(std::max(1, size), 0.0f);
-            index = 0;
-            filterStore = 0.0f;
-        }
-
-        void clear() {
-            std::fill(buffer.begin(), buffer.end(), 0.0f);
-            filterStore = 0.0f;
-        }
-
-        inline float process(float input, float feedback, float damp1, float damp2) {
-            if (buffer.empty()) return 0.0f;
-            const float output = buffer[index];
-            filterStore = (output * damp2) + (filterStore * damp1);
-            if (!std::isfinite(filterStore) || std::fabs(filterStore) < 1e-20f) {
-                filterStore = 0.0f;
-            }
-            const float nextVal = input + (filterStore * feedback);
-            buffer[index] = std::isfinite(nextVal) ? std::clamp(nextVal, -2.0f, 2.0f) : 0.0f;
-            if (++index >= static_cast<int>(buffer.size())) {
-                index = 0;
-            }
-            return output;
-        }
-    };
-
-    struct AllpassFilter {
-        std::vector<float> buffer;
-        int index = 0;
-
-        void resize(int size) {
-            buffer.assign(std::max(1, size), 0.0f);
-            index = 0;
-        }
-
-        void clear() {
-            std::fill(buffer.begin(), buffer.end(), 0.0f);
-        }
-
-        inline float process(float input) {
-            if (buffer.empty()) return input;
-            const float bufOut = buffer[index];
-            const float output = -input + bufOut;
-            const float nextVal = input + (bufOut * 0.5f);
-            buffer[index] = std::isfinite(nextVal) ? std::clamp(nextVal, -2.0f, 2.0f) : 0.0f;
-            if (++index >= static_cast<int>(buffer.size())) {
-                index = 0;
-            }
-            return output;
-        }
-    };
+    float readHermite(const std::vector<float>& buffer, float delaySamples) const;
+    float computeFeedbackToneCoeff(float tone, int mode) const;
+    float shapeWajdFeedback(float rawFb) const;
+    float softSaturateFeedback(float x, int mode) const;
 
     float mSampleRate = 48000.0f;
-    ReverbParams mParams;
+    int mBufferSize = 0;
 
-    // Pre-delay line (up to 120ms)
-    std::vector<float> mPreDelayBuf;
-    int mPreDelayWriteIdx = 0;
-    float mCurrentPreDelaySamples = 0.0f;
-    float mTargetPreDelaySamples = 0.0f;
+    std::vector<float> mBufferAL;
+    std::vector<float> mBufferAR;
+    std::vector<float> mBufferBL;
+    std::vector<float> mBufferBR;
+    int mWriteIndex = 0;
 
-    // Smooth wet mix and input low-cut state
-    float mCurrentMix = 0.0f;
-    float mTargetMix = 0.0f;
-    float mSmoothCoeff = 0.002f;
+    DelayChannelParams mParamsA;
+    DelayChannelParams mParamsB;
 
-    float mLowCutState = 0.0f;
-    float mLowCutCoeff = 0.017f;
+    bool mBypass = false;
+    bool mPingPong = true;
+    bool mHoldLoop = false;
+    float mLastLowCutHz = 20.0f;
+    float mLastHighCutHz = 19500.0f;
+    float mOrbitDepth = 0.85f;
 
-    // Stereo Schroeder/Freeverb tank (8 combs + 4 allpasses per channel)
-    CombFilter mCombL[kNumCombs];
-    CombFilter mCombR[kNumCombs];
-    AllpassFilter mAllpassL[kNumAllpasses];
-    AllpassFilter mAllpassR[kNumAllpasses];
+    float mCrossfadeInc = 0.0005f;
+    float mFbHpCoeff = 0.003f;
+
+    float mCurrentDelaySamplesA = 18720.0f;
+    float mNextDelaySamplesA = 18720.0f;
+    float mPendingDelaySamplesA = 18720.0f;
+    bool mIsCrossfadingA = false;
+    float mCrossfadePosA = 0.0f;
+
+    float mCurrentDelaySamplesB = 28080.0f;
+    float mNextDelaySamplesB = 28080.0f;
+    float mPendingDelaySamplesB = 28080.0f;
+    bool mIsCrossfadingB = false;
+    float mCrossfadePosB = 0.0f;
+
+    OnePoleSmoother mSendGateSmoother;
+    OnePoleSmoother mOrbitDepthSmoother;
+
+    OnePoleSmoother mFeedbackASmoother;
+    OnePoleSmoother mMixASmoother;
+    OnePoleSmoother mPanASmoother;
+
+    OnePoleSmoother mFeedbackBSmoother;
+    OnePoleSmoother mMixBSmoother;
+    OnePoleSmoother mPanBSmoother;
+
+    OnePoleSmoother mMasterMixSmoother;
+    OnePoleSmoother mStereoWidthSmoother;
+
+    float mFbLpStateAL = 0.0f;
+    float mFbLpStateAR = 0.0f;
+    float mFbLpStateBL = 0.0f;
+    float mFbLpStateBR = 0.0f;
+
+    float mFbHpStateAL = 0.0f;
+    float mFbHpStateAR = 0.0f;
+    float mFbHpStateBL = 0.0f;
+    float mFbHpStateBR = 0.0f;
+
+    float mOrbitPhaseA = 0.0f;
+    float mOrbitPhaseB = 0.0f;
+    float mSwirlPhase = 0.0f;
+    float mModPhase = 0.0f;
+    float mTapePhase = 0.0f;
+
+    float mDuckInputEnv = 0.0f;
+    float mDuckGainA = 1.0f;
+    float mDuckGainB = 1.0f;
 };
 
 } // namespace ddm
 
-#endif // DDM_REVERB_ENGINE_H
+#endif // DDM_DELAY_ENGINE_H
