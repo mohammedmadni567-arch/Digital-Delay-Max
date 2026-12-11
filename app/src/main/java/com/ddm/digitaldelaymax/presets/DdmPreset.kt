@@ -5,7 +5,7 @@ import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 
-// 9 Authentic Modes: Photo 8 Modes + 9th Auto-Ducking Mode
+// 9 Authentic BOSS DD-Style Modes
 enum class DdmMode(
     val index: Int,
     val dialLabel: String,
@@ -33,195 +33,170 @@ enum class DdmMode(
     }
 }
 
-// Tempo Rhythm Division for Tap Tempo (1/4, Dotted Pakistani Tarannum, 1/8)
-enum class TempoDivision(val index: Int, val label: String, val multiplier: Float) {
-    QUARTER(0, "1/4", 1.0f),
-    DOTTED(1, "Dotted", 0.75f),
-    EIGHTH(2, "1/8", 0.5f);
-
-    companion object {
-        fun fromIndex(index: Int): TempoDivision {
-            return entries.firstOrNull { it.index == index } ?: QUARTER
-        }
-    }
-}
-
 data class DdmPreset(
     val id: String,
     val name: String,
     val isFactory: Boolean = false,
 
-    // Master Input / Output & Smart Vocal Polish
-    val inputGain: Float = 1.25f,
-    val outputGain: Float = 1.05f,
-    val softVoiceBoost: Float = 0.55f,
+    // Master Input / Output & Clean Vocal Conditioning
+    val inputGain: Float = 1.20f,
+    val outputGain: Float = 1.15f,
+    val softVoiceBoost: Float = 0.45f,
     val noiseGateEnabled: Boolean = true,
     val noiseGateThreshDb: Float = -46.0f,
-    val deEsserAmount: Float = 0.35f,
+    val deEsserAmount: Float = 0.30f,
     val antiFeedbackEnabled: Boolean = false,
-    val vocalShine: Float = 0.38f,
+    val vocalShine: Float = 0.35f,
 
     // 3-Band Vocal EQ
     val eqEnabled: Boolean = true,
     val eqLowGainDb: Float = 1.2f,
     val eqMidFreqHz: Float = 2500.0f,
-    val eqMidGainDb: Float = 2.2f,
-    val eqHighGainDb: Float = 1.8f,
+    val eqMidGainDb: Float = 2.0f,
+    val eqHighGainDb: Float = 1.5f,
 
     // Studio Compressor
     val compEnabled: Boolean = true,
-    val compThresholdDb: Float = -19.0f,
-    val compRatio: Float = 3.0f,
-    val compAttackMs: Float = 10.0f,
-    val compReleaseMs: Float = 130.0f,
-    val compMakeupDb: Float = 2.2f,
+    val compThresholdDb: Float = -20.0f,
+    val compRatio: Float = 2.8f,
+    val compAttackMs: Float = 12.0f,
+    val compReleaseMs: Float = 140.0f,
+    val compMakeupDb: Float = 2.0f,
 
-    // Echo 1 (Delay Engine A — 9 Modes)
+    // Echo 1 (Delay Engine A — Full 1.0f Channel Gain for Real BOSS Loudness)
     val delayAEnabled: Boolean = true,
     val delayAMode: Int = DdmMode.MS_800.index,
     val delayATimeMs: Float = 390.0f,
-    val delayAFeedback: Float = 0.56f,
-    val delayAMix: Float = 0.82f,
-    val delayATone: Float = 0.90f,
+    val delayAFeedback: Float = 0.48f,
+    val delayAMix: Float = 1.0f,
+    val delayATone: Float = 0.88f,
     val delayAPan: Float = 0.0f,
 
-    // Echo 2 (Delay Engine B — Dual Echo 2nd Row, Independent 9 Modes)
+    // Echo 2 (Delay Engine B — Only Active When DUAL Is Turned ON)
     val delayBEnabled: Boolean = false,
-    val delayBMode: Int = DdmMode.MOD.index,
+    val delayBMode: Int = DdmMode.WARM.index,
     val delayBTimeMs: Float = 585.0f,
-    val delayBFeedback: Float = 0.46f,
-    val delayBMix: Float = 0.56f,
-    val delayBTone: Float = 0.88f,
-    val delayBPan: Float = 0.16f,
+    val delayBFeedback: Float = 0.42f,
+    val delayBMix: Float = 0.55f,
+    val delayBTone: Float = 0.85f,
+    val delayBPan: Float = 0.0f,
 
-    // Global Delay, Ping-Pong Circular Orbit & Rhythm
+    // Global Delay & Crisp L <-> R Ping-Pong
     val delayBypass: Boolean = false,
     val pingPong: Boolean = true,
-    val delayMasterMix: Float = 0.72f,
+    val delayMasterMix: Float = 0.52f,
     val delayLowCutHz: Float = 20.0f,
     val delayHighCutHz: Float = 19500.0f,
-    val delayStereoWidth: Float = 1.24f,
-    val orbitDepth: Float = 0.78f,
-    val tempoDivision: Int = TempoDivision.QUARTER.index,
+    val delayStereoWidth: Float = 1.05f,
+    val orbitDepth: Float = 0.85f,
 
     // Stereo Reverb (0 = Hall, 1 = Plate, 2 = Room)
     val reverbEnabled: Boolean = true,
     val reverbMode: Int = 0,
-    val reverbRoomSize: Float = 0.76f,
-    val reverbDamping: Float = 0.36f,
-    val reverbPreDelayMs: Float = 32.0f,
-    val reverbLowCutHz: Float = 120.0f,
-    val reverbWidth: Float = 1.18f,
-    val reverbMix: Float = 0.26f
+    val reverbRoomSize: Float = 0.72f,
+    val reverbDamping: Float = 0.38f,
+    val reverbPreDelayMs: Float = 28.0f,
+    val reverbLowCutHz: Float = 130.0f,
+    val reverbWidth: Float = 1.10f,
+    val reverbMix: Float = 0.22f
 )
 
 object PresetRepository {
     private const val PREFS_NAME = "ddm_user_presets_prefs"
     private const val KEY_CUSTOM_PRESETS = "custom_presets_json"
-    private const val KEY_LAST_SESSION = "last_session_state_json"
     private const val SHARE_PREFIX = "DDM_PRESET_V2:"
 
     val factoryPresets: List<DdmPreset> = listOf(
         DdmPreset(
-            id = "factory_swirl_orbit_naat",
-            name = "Mehfil-e-Naat (Swirl Orbit)",
+            id = "factory_boss_dd6_classic",
+            name = "BOSS DD-6 Classic (800ms)",
             isFactory = true,
-            softVoiceBoost = 0.60f,
+            inputGain = 1.20f,
+            outputGain = 1.15f,
+            softVoiceBoost = 0.45f,
             noiseGateEnabled = true,
             noiseGateThreshDb = -46f,
-            deEsserAmount = 0.38f,
-            vocalShine = 0.42f,
+            deEsserAmount = 0.30f,
+            vocalShine = 0.35f,
+            eqEnabled = true,
+            eqLowGainDb = 1.2f,
+            eqMidFreqHz = 2500f,
+            eqMidGainDb = 2.0f,
+            eqHighGainDb = 1.5f,
+            compEnabled = true,
+            compThresholdDb = -20f,
+            compRatio = 2.8f,
+            compMakeupDb = 2.0f,
+            delayAEnabled = true,
+            delayAMode = DdmMode.MS_800.index,
+            delayATimeMs = 390f,
+            delayAFeedback = 0.48f,
+            delayAMix = 1.0f,
+            delayATone = 0.90f,
+            delayBEnabled = false,
+            pingPong = true,
+            delayMasterMix = 0.52f,
+            delayStereoWidth = 1.05f,
+            orbitDepth = 0.85f,
+            reverbEnabled = true,
+            reverbMode = 0, // Hall
+            reverbRoomSize = 0.72f,
+            reverbDamping = 0.38f,
+            reverbPreDelayMs = 28f,
+            reverbMix = 0.22f
+        ),
+        DdmPreset(
+            id = "factory_mehfil_warm_naat",
+            name = "Mehfil-e-Naat (Warm DD-6)",
+            isFactory = true,
+            inputGain = 1.22f,
+            outputGain = 1.15f,
+            softVoiceBoost = 0.48f,
+            noiseGateEnabled = true,
+            noiseGateThreshDb = -46f,
+            deEsserAmount = 0.32f,
+            vocalShine = 0.38f,
             eqEnabled = true,
             eqLowGainDb = 1.4f,
             eqMidFreqHz = 2450f,
-            eqMidGainDb = 2.4f,
-            eqHighGainDb = 1.8f,
+            eqMidGainDb = 2.2f,
+            eqHighGainDb = 1.6f,
             compEnabled = true,
             compThresholdDb = -19f,
             compRatio = 3.0f,
-            compMakeupDb = 2.4f,
+            compMakeupDb = 2.2f,
             delayAEnabled = true,
             delayAMode = DdmMode.WARM.index,
-            delayATimeMs = 395f,
-            delayAFeedback = 0.60f,
-            delayAMix = 0.85f,
-            delayATone = 0.90f,
-            delayAPan = 0.0f,
-            delayBEnabled = true,
-            delayBMode = DdmMode.MOD.index,
-            delayBTimeMs = 592f,
-            delayBFeedback = 0.46f,
-            delayBMix = 0.52f,
-            delayBTone = 0.88f,
-            delayBPan = 0.14f,
+            delayATimeMs = 405f,
+            delayAFeedback = 0.50f,
+            delayAMix = 1.0f,
+            delayATone = 0.88f,
+            delayBEnabled = false,
             pingPong = true,
-            delayMasterMix = 0.74f,
-            delayStereoWidth = 1.28f,
-            orbitDepth = 0.85f,
-            tempoDivision = TempoDivision.QUARTER.index,
+            delayMasterMix = 0.55f,
+            delayStereoWidth = 1.06f,
+            orbitDepth = 0.86f,
             reverbEnabled = true,
-            reverbMode = 0, // Grand Hall
-            reverbRoomSize = 0.80f,
-            reverbDamping = 0.35f,
-            reverbPreDelayMs = 34f,
-            reverbMix = 0.28f
+            reverbMode = 0,
+            reverbRoomSize = 0.76f,
+            reverbDamping = 0.36f,
+            reverbPreDelayMs = 32f,
+            reverbMix = 0.25f
         ),
         DdmPreset(
             id = "factory_pakistani_dual_3d",
             name = "Pakistani Mehfil (Dual 3D)",
             isFactory = true,
-            softVoiceBoost = 0.62f,
+            inputGain = 1.22f,
+            outputGain = 1.15f,
+            softVoiceBoost = 0.48f,
             noiseGateEnabled = true,
             noiseGateThreshDb = -45f,
-            deEsserAmount = 0.40f,
-            vocalShine = 0.45f,
-            eqEnabled = true,
-            eqLowGainDb = 1.5f,
-            eqMidFreqHz = 2500f,
-            eqMidGainDb = 2.5f,
-            eqHighGainDb = 2.0f,
-            compEnabled = true,
-            compThresholdDb = -18f,
-            compRatio = 3.2f,
-            compMakeupDb = 2.6f,
-            delayAEnabled = true,
-            delayAMode = DdmMode.MS_800.index,
-            delayATimeMs = 380f,
-            delayAFeedback = 0.58f,
-            delayAMix = 0.84f,
-            delayATone = 0.92f,
-            delayAPan = -0.10f,
-            delayBEnabled = true,
-            delayBMode = DdmMode.WARM.index,
-            delayBTimeMs = 570f,
-            delayBFeedback = 0.48f,
-            delayBMix = 0.58f,
-            delayBTone = 0.86f,
-            delayBPan = 0.10f,
-            pingPong = true,
-            delayMasterMix = 0.76f,
-            delayStereoWidth = 1.32f,
-            orbitDepth = 0.88f,
-            tempoDivision = TempoDivision.DOTTED.index,
-            reverbEnabled = true,
-            reverbMode = 0,
-            reverbRoomSize = 0.82f,
-            reverbDamping = 0.34f,
-            reverbPreDelayMs = 36f,
-            reverbMix = 0.30f
-        ),
-        DdmPreset(
-            id = "factory_duck_tarannum",
-            name = "Tarannum Auto-Duck (DUCK)",
-            isFactory = true,
-            softVoiceBoost = 0.55f,
-            noiseGateEnabled = true,
-            noiseGateThreshDb = -46f,
-            deEsserAmount = 0.36f,
+            deEsserAmount = 0.32f,
             vocalShine = 0.40f,
             eqEnabled = true,
-            eqLowGainDb = 1.2f,
-            eqMidFreqHz = 2600f,
+            eqLowGainDb = 1.4f,
+            eqMidFreqHz = 2500f,
             eqMidGainDb = 2.2f,
             eqHighGainDb = 1.8f,
             compEnabled = true,
@@ -229,136 +204,141 @@ object PresetRepository {
             compRatio = 3.0f,
             compMakeupDb = 2.2f,
             delayAEnabled = true,
-            delayAMode = DdmMode.DUCK.index,
-            delayATimeMs = 420f,
-            delayAFeedback = 0.64f,
-            delayAMix = 0.88f,
-            delayATone = 0.92f,
-            delayBEnabled = false,
+            delayAMode = DdmMode.MS_800.index,
+            delayATimeMs = 380f,
+            delayAFeedback = 0.47f,
+            delayAMix = 1.0f,
+            delayATone = 0.90f,
+            delayBEnabled = true,
+            delayBMode = DdmMode.WARM.index,
+            delayBTimeMs = 570f,
+            delayBFeedback = 0.42f,
+            delayBMix = 0.52f,
+            delayBTone = 0.84f,
             pingPong = true,
-            delayMasterMix = 0.78f,
-            delayStereoWidth = 1.26f,
-            orbitDepth = 0.78f,
-            tempoDivision = TempoDivision.QUARTER.index,
+            delayMasterMix = 0.52f,
+            delayStereoWidth = 1.08f,
+            orbitDepth = 0.88f,
             reverbEnabled = true,
             reverbMode = 0,
             reverbRoomSize = 0.78f,
-            reverbDamping = 0.36f,
-            reverbPreDelayMs = 32f,
-            reverbMix = 0.28f
+            reverbDamping = 0.35f,
+            reverbPreDelayMs = 34f,
+            reverbMix = 0.26f
         ),
         DdmPreset(
-            id = "factory_classic_800",
-            name = "BOSS Classic 800ms (Crystal)",
+            id = "factory_duck_tarannum",
+            name = "Tarannum Auto-Duck (DUCK)",
             isFactory = true,
-            softVoiceBoost = 0.50f,
+            inputGain = 1.20f,
+            outputGain = 1.15f,
+            softVoiceBoost = 0.45f,
             noiseGateEnabled = true,
             noiseGateThreshDb = -46f,
-            deEsserAmount = 0.32f,
+            deEsserAmount = 0.30f,
             vocalShine = 0.36f,
             eqEnabled = true,
-            eqLowGainDb = 1.0f,
-            eqMidFreqHz = 2500f,
+            eqLowGainDb = 1.2f,
+            eqMidFreqHz = 2600f,
             eqMidGainDb = 2.0f,
             eqHighGainDb = 1.6f,
             compEnabled = true,
-            compThresholdDb = -19f,
+            compThresholdDb = -20f,
             compRatio = 2.8f,
             compMakeupDb = 2.0f,
             delayAEnabled = true,
-            delayAMode = DdmMode.MS_800.index,
-            delayATimeMs = 390f,
+            delayAMode = DdmMode.DUCK.index,
+            delayATimeMs = 415f,
             delayAFeedback = 0.52f,
-            delayAMix = 0.80f,
-            delayATone = 0.95f,
+            delayAMix = 1.0f,
+            delayATone = 0.90f,
             delayBEnabled = false,
             pingPong = true,
-            delayMasterMix = 0.70f,
-            delayStereoWidth = 1.20f,
-            orbitDepth = 0.72f,
+            delayMasterMix = 0.58f,
+            delayStereoWidth = 1.05f,
+            orbitDepth = 0.85f,
             reverbEnabled = true,
-            reverbMode = 1, // Studio Plate
-            reverbRoomSize = 0.72f,
-            reverbDamping = 0.38f,
-            reverbPreDelayMs = 28f,
+            reverbMode = 0,
+            reverbRoomSize = 0.74f,
+            reverbDamping = 0.36f,
+            reverbPreDelayMs = 30f,
             reverbMix = 0.24f
         ),
         DdmPreset(
             id = "factory_modulate_shimmer",
-            name = "Modulate Mehfil (MOD)",
+            name = "BOSS Modulate Shimmer (MOD)",
             isFactory = true,
-            softVoiceBoost = 0.55f,
+            inputGain = 1.20f,
+            outputGain = 1.15f,
+            softVoiceBoost = 0.45f,
             noiseGateEnabled = true,
             noiseGateThreshDb = -46f,
-            deEsserAmount = 0.35f,
-            vocalShine = 0.40f,
+            deEsserAmount = 0.30f,
+            vocalShine = 0.36f,
             eqEnabled = true,
             eqLowGainDb = 1.2f,
             eqMidFreqHz = 2500f,
             eqMidGainDb = 2.0f,
-            eqHighGainDb = 1.8f,
+            eqHighGainDb = 1.6f,
             compEnabled = true,
-            compThresholdDb = -19f,
-            compRatio = 3.0f,
-            compMakeupDb = 2.2f,
+            compThresholdDb = -20f,
+            compRatio = 2.8f,
+            compMakeupDb = 2.0f,
             delayAEnabled = true,
             delayAMode = DdmMode.MOD.index,
-            delayATimeMs = 430f,
-            delayAFeedback = 0.58f,
-            delayAMix = 0.82f,
-            delayATone = 0.92f,
+            delayATimeMs = 420f,
+            delayAFeedback = 0.50f,
+            delayAMix = 1.0f,
+            delayATone = 0.90f,
             delayBEnabled = false,
             pingPong = true,
-            delayMasterMix = 0.74f,
-            delayStereoWidth = 1.32f,
-            orbitDepth = 0.84f,
+            delayMasterMix = 0.54f,
+            delayStereoWidth = 1.08f,
+            orbitDepth = 0.85f,
             reverbEnabled = true,
             reverbMode = 0,
-            reverbRoomSize = 0.80f,
+            reverbRoomSize = 0.76f,
             reverbDamping = 0.36f,
-            reverbPreDelayMs = 32f,
-            reverbMix = 0.30f
+            reverbPreDelayMs = 30f,
+            reverbMix = 0.26f
         ),
         DdmPreset(
             id = "factory_tape_analog_warm",
-            name = "Velvet Tape & Analog (TAPE)",
+            name = "Space Tape Echo (TAPE)",
             isFactory = true,
-            softVoiceBoost = 0.55f,
+            inputGain = 1.20f,
+            outputGain = 1.15f,
+            softVoiceBoost = 0.45f,
             noiseGateEnabled = true,
             noiseGateThreshDb = -46f,
-            deEsserAmount = 0.35f,
-            vocalShine = 0.30f,
+            deEsserAmount = 0.30f,
+            vocalShine = 0.28f,
             eqEnabled = true,
-            eqLowGainDb = 1.8f,
+            eqLowGainDb = 1.6f,
             eqMidFreqHz = 2250f,
-            eqMidGainDb = 2.0f,
+            eqMidGainDb = 1.8f,
             eqHighGainDb = 1.2f,
             compEnabled = true,
-            compThresholdDb = -19f,
+            compThresholdDb = -20f,
             compRatio = 2.8f,
             compMakeupDb = 2.0f,
             delayAEnabled = true,
             delayAMode = DdmMode.TAPE.index,
-            delayATimeMs = 370f,
-            delayAFeedback = 0.54f,
-            delayAMix = 0.80f,
+            delayATimeMs = 375f,
+            delayAFeedback = 0.48f,
+            delayAMix = 1.0f,
             delayATone = 0.84f,
-            delayBEnabled = true,
-            delayBMode = DdmMode.ANLG.index,
-            delayBTimeMs = 555f,
-            delayBFeedback = 0.42f,
-            delayBMix = 0.48f,
-            delayBTone = 0.80f,
+            delayBEnabled = false,
             pingPong = true,
-            delayMasterMix = 0.72f,
-            delayStereoWidth = 1.24f,
-            orbitDepth = 0.76f,
+            delayMasterMix = 0.54f,
+            delayStereoWidth = 1.05f,
+            orbitDepth = 0.84f,
             reverbEnabled = true,
-            reverbMode = 1,
+            reverbMode = 1, // Plate
             reverbRoomSize = 0.70f,
-            reverbDamping = 0.42f,
+            reverbDamping = 0.40f,
             reverbPreDelayMs = 26f,
-            reverbMix = 0.25f
+            reverbMix = 0.24f
         )
     )
 
@@ -404,27 +384,6 @@ object PresetRepository {
             .edit()
             .putString(KEY_CUSTOM_PRESETS, array.toString())
             .apply()
-    }
-
-    // ==================== AUTO-SAVE LAST SESSION ====================
-    fun saveLastSession(context: Context, state: DdmPreset) {
-        try {
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_LAST_SESSION, toJson(state).toString())
-                .apply()
-        } catch (_: Exception) {
-        }
-    }
-
-    fun loadLastSession(context: Context): DdmPreset? {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val raw = prefs.getString(KEY_LAST_SESSION, null) ?: return null
-        return try {
-            fromJson(JSONObject(raw))
-        } catch (_: Exception) {
-            null
-        }
     }
 
     // ==================== PRESET BACKUP & SHARE (WHATSAPP / CLIPBOARD) ====================
@@ -486,7 +445,7 @@ object PresetRepository {
         put("delayAMode", p.delayAMode)
         put("delayATimeMs", p.delayATimeMs.toDouble())
         put("delayAFeedback", p.delayAFeedback.toDouble())
-        put("delayAMix", p.delayAMix.toDouble())
+        put("delayAMix", 1.0)
         put("delayATone", p.delayATone.toDouble())
         put("delayAPan", p.delayAPan.toDouble())
 
@@ -505,7 +464,6 @@ object PresetRepository {
         put("delayHighCutHz", p.delayHighCutHz.toDouble())
         put("delayStereoWidth", p.delayStereoWidth.toDouble())
         put("orbitDepth", p.orbitDepth.toDouble())
-        put("tempoDivision", p.tempoDivision)
 
         put("reverbEnabled", p.reverbEnabled)
         put("reverbMode", p.reverbMode)
@@ -523,55 +481,54 @@ object PresetRepository {
             id = obj.optString("id", "custom_${System.currentTimeMillis()}"),
             name = obj.optString("name", "Custom Preset"),
             isFactory = false,
-            inputGain = obj.optDouble("inputGain", 1.25).toFloat().coerceIn(0f, 3.0f),
-            outputGain = obj.optDouble("outputGain", 1.05).toFloat().coerceIn(0f, 1.6f),
-            softVoiceBoost = obj.optDouble("softVoiceBoost", 0.55).toFloat().coerceIn(0f, 1f),
+            inputGain = obj.optDouble("inputGain", 1.20).toFloat().coerceIn(0f, 3.0f),
+            outputGain = obj.optDouble("outputGain", 1.15).toFloat().coerceIn(0f, 2.0f),
+            softVoiceBoost = obj.optDouble("softVoiceBoost", 0.45).toFloat().coerceIn(0f, 1f),
             noiseGateEnabled = obj.optBoolean("noiseGateEnabled", true),
             noiseGateThreshDb = obj.optDouble("noiseGateThreshDb", -46.0).toFloat().coerceIn(-60f, -15f),
-            deEsserAmount = obj.optDouble("deEsserAmount", 0.35).toFloat().coerceIn(0f, 1f),
+            deEsserAmount = obj.optDouble("deEsserAmount", 0.30).toFloat().coerceIn(0f, 1f),
             antiFeedbackEnabled = obj.optBoolean("antiFeedbackEnabled", false),
-            vocalShine = obj.optDouble("vocalShine", 0.38).toFloat().coerceIn(0f, 1f),
+            vocalShine = obj.optDouble("vocalShine", 0.35).toFloat().coerceIn(0f, 1f),
             eqEnabled = obj.optBoolean("eqEnabled", true),
             eqLowGainDb = obj.optDouble("eqLowGainDb", 1.2).toFloat(),
             eqMidFreqHz = obj.optDouble("eqMidFreqHz", 2500.0).toFloat(),
-            eqMidGainDb = obj.optDouble("eqMidGainDb", 2.2).toFloat(),
-            eqHighGainDb = obj.optDouble("eqHighGainDb", 1.8).toFloat(),
+            eqMidGainDb = obj.optDouble("eqMidGainDb", 2.0).toFloat(),
+            eqHighGainDb = obj.optDouble("eqHighGainDb", 1.5).toFloat(),
             compEnabled = obj.optBoolean("compEnabled", true),
-            compThresholdDb = obj.optDouble("compThresholdDb", -19.0).toFloat(),
-            compRatio = obj.optDouble("compRatio", 3.0).toFloat(),
-            compAttackMs = obj.optDouble("compAttackMs", 10.0).toFloat(),
-            compReleaseMs = obj.optDouble("compReleaseMs", 130.0).toFloat(),
-            compMakeupDb = obj.optDouble("compMakeupDb", 2.2).toFloat(),
+            compThresholdDb = obj.optDouble("compThresholdDb", -20.0).toFloat(),
+            compRatio = obj.optDouble("compRatio", 2.8).toFloat(),
+            compAttackMs = obj.optDouble("compAttackMs", 12.0).toFloat(),
+            compReleaseMs = obj.optDouble("compReleaseMs", 140.0).toFloat(),
+            compMakeupDb = obj.optDouble("compMakeupDb", 2.0).toFloat(),
             delayAEnabled = obj.optBoolean("delayAEnabled", true),
             delayAMode = obj.optInt("delayAMode", fallbackMode).coerceIn(0, 8),
             delayATimeMs = obj.optDouble("delayATimeMs", 390.0).toFloat().coerceIn(1f, 3200f),
-            delayAFeedback = obj.optDouble("delayAFeedback", 0.56).toFloat().coerceIn(0f, 0.96f),
-            delayAMix = obj.optDouble("delayAMix", 0.82).toFloat().coerceIn(0f, 1f),
-            delayATone = obj.optDouble("delayATone", 0.90).toFloat().coerceIn(0f, 1f),
+            delayAFeedback = obj.optDouble("delayAFeedback", 0.48).toFloat().coerceIn(0f, 0.96f),
+            delayAMix = 1.0f,
+            delayATone = obj.optDouble("delayATone", 0.88).toFloat().coerceIn(0f, 1f),
             delayAPan = obj.optDouble("delayAPan", 0.0).toFloat().coerceIn(-1f, 1f),
             delayBEnabled = obj.optBoolean("delayBEnabled", false),
-            delayBMode = obj.optInt("delayBMode", DdmMode.MOD.index).coerceIn(0, 8),
+            delayBMode = obj.optInt("delayBMode", DdmMode.WARM.index).coerceIn(0, 8),
             delayBTimeMs = obj.optDouble("delayBTimeMs", 585.0).toFloat().coerceIn(1f, 3200f),
-            delayBFeedback = obj.optDouble("delayBFeedback", 0.46).toFloat().coerceIn(0f, 0.96f),
-            delayBMix = obj.optDouble("delayBMix", 0.56).toFloat().coerceIn(0f, 1f),
-            delayBTone = obj.optDouble("delayBTone", 0.88).toFloat().coerceIn(0f, 1f),
-            delayBPan = obj.optDouble("delayBPan", 0.16).toFloat().coerceIn(-1f, 1f),
+            delayBFeedback = obj.optDouble("delayBFeedback", 0.42).toFloat().coerceIn(0f, 0.96f),
+            delayBMix = obj.optDouble("delayBMix", 0.55).toFloat().coerceIn(0f, 1f),
+            delayBTone = obj.optDouble("delayBTone", 0.85).toFloat().coerceIn(0f, 1f),
+            delayBPan = obj.optDouble("delayBPan", 0.0).toFloat().coerceIn(-1f, 1f),
             delayBypass = obj.optBoolean("delayBypass", false),
             pingPong = obj.optBoolean("pingPong", true),
-            delayMasterMix = obj.optDouble("delayMasterMix", 0.72).toFloat().coerceIn(0f, 1f),
+            delayMasterMix = obj.optDouble("delayMasterMix", 0.52).toFloat().coerceIn(0f, 1f),
             delayLowCutHz = obj.optDouble("delayLowCutHz", 20.0).toFloat(),
             delayHighCutHz = obj.optDouble("delayHighCutHz", 19500.0).toFloat(),
-            delayStereoWidth = obj.optDouble("delayStereoWidth", 1.24).toFloat().coerceIn(0f, 1.5f),
-            orbitDepth = obj.optDouble("orbitDepth", 0.78).toFloat().coerceIn(0f, 1f),
-            tempoDivision = obj.optInt("tempoDivision", 0).coerceIn(0, 2),
+            delayStereoWidth = obj.optDouble("delayStereoWidth", 1.05).toFloat().coerceIn(0f, 1.5f),
+            orbitDepth = obj.optDouble("orbitDepth", 0.85).toFloat().coerceIn(0f, 1f),
             reverbEnabled = obj.optBoolean("reverbEnabled", true),
             reverbMode = obj.optInt("reverbMode", 0).coerceIn(0, 2),
-            reverbRoomSize = obj.optDouble("reverbRoomSize", 0.76).toFloat().coerceIn(0f, 1f),
-            reverbDamping = obj.optDouble("reverbDamping", 0.36).toFloat().coerceIn(0f, 1f),
-            reverbPreDelayMs = obj.optDouble("reverbPreDelayMs", 32.0).toFloat().coerceIn(0f, 120f),
-            reverbLowCutHz = obj.optDouble("reverbLowCutHz", 120.0).toFloat(),
-            reverbWidth = obj.optDouble("reverbWidth", 1.18).toFloat().coerceIn(0f, 1.5f),
-            reverbMix = obj.optDouble("reverbMix", 0.26).toFloat().coerceIn(0f, 1f)
+            reverbRoomSize = obj.optDouble("reverbRoomSize", 0.72).toFloat().coerceIn(0f, 1f),
+            reverbDamping = obj.optDouble("reverbDamping", 0.38).toFloat().coerceIn(0f, 1f),
+            reverbPreDelayMs = obj.optDouble("reverbPreDelayMs", 28.0).toFloat().coerceIn(0f, 120f),
+            reverbLowCutHz = obj.optDouble("reverbLowCutHz", 130.0).toFloat(),
+            reverbWidth = obj.optDouble("reverbWidth", 1.10).toFloat().coerceIn(0f, 1.5f),
+            reverbMix = obj.optDouble("reverbMix", 0.22).toFloat().coerceIn(0f, 1f)
         )
     }
 }
