@@ -363,9 +363,16 @@ private fun modeDisplayName(mode: DdmMode, lang: AppLang): String = when (lang) 
     AppLang.HI -> mode.hindiName
 }
 
-// ==================== MATH & FILE HELPERS ====================
+// ==================== SAFE MATH & FILE HELPERS (ZERO NaN CRASH) ====================
 
-private fun toScale100(norm: Float): Int = (1 + (norm.coerceIn(0f, 1f) * 99f).roundToInt()).coerceIn(1, 100)
+private fun safeFloat(v: Float, fallback: Float = 0f): Float = if (v.isFinite()) v else fallback
+
+private fun safeRound(v: Float, fallback: Int = 0): Int = if (v.isFinite()) v.roundToInt() else fallback
+
+private fun toScale100(norm: Float): Int {
+    val clean = safeFloat(norm, 0f).coerceIn(0f, 1f)
+    return (1 + (clean * 99f).roundToInt()).coerceIn(1, 100)
+}
 
 private fun modeMinMs(mode: DdmMode): Float = when (mode) {
     DdmMode.MS_50 -> 5f
@@ -374,7 +381,7 @@ private fun modeMinMs(mode: DdmMode): Float = when (mode) {
 }
 
 private fun normalizedToModeDelayMs(norm: Float, mode: DdmMode): Float {
-    val n = norm.coerceIn(0f, 1f)
+    val n = safeFloat(norm, 0.5f).coerceIn(0f, 1f)
     val minMs = modeMinMs(mode)
     val maxMs = mode.maxTimeMs
     return (minMs * (maxMs / minMs).toDouble().pow(n.toDouble())).toFloat()
@@ -383,7 +390,7 @@ private fun normalizedToModeDelayMs(norm: Float, mode: DdmMode): Float {
 private fun modeDelayMsToNormalized(ms: Float, mode: DdmMode): Float {
     val minMs = modeMinMs(mode)
     val maxMs = mode.maxTimeMs
-    val clamped = ms.coerceIn(minMs, maxMs)
+    val clamped = safeFloat(ms, 390f).coerceIn(minMs, maxMs)
     return (ln((clamped / minMs).toDouble()) / ln((maxMs / minMs).toDouble())).toFloat().coerceIn(0f, 1f)
 }
 
@@ -449,7 +456,7 @@ private fun findMediaStoreAudioUri(context: Context, displayName: String): Uri? 
     }
 }
 
-// ==================== CLEAN STATE CONTROLLER (KEEPS ALL COMPOSABLES TINY & FAST) ====================
+// ==================== CLEAN STATE CONTROLLER ====================
 
 private class DdmUiController(
     val context: Context,
@@ -480,17 +487,17 @@ private class DdmUiController(
     var burstFrames by mutableIntStateOf(192)
 
     // Master & Vocal Polish States
-    var inputGain by mutableFloatStateOf(initialSession.inputGain)
-    var outputGain by mutableFloatStateOf(initialSession.outputGain)
+    var inputGain by mutableFloatStateOf(safeFloat(initialSession.inputGain, 1.25f).coerceIn(0f, 3.0f))
+    var outputGain by mutableFloatStateOf(safeFloat(initialSession.outputGain, 1.15f).coerceIn(0f, 2.0f))
     var globalBypass by mutableStateOf(false)
     var controlsLocked by mutableStateOf(false)
 
-    var softVoiceBoost by mutableFloatStateOf(initialSession.softVoiceBoost)
+    var softVoiceBoost by mutableFloatStateOf(safeFloat(initialSession.softVoiceBoost, 0.55f).coerceIn(0f, 1f))
     var noiseGateEnabled by mutableStateOf(initialSession.noiseGateEnabled)
-    var noiseGateThreshDb by mutableFloatStateOf(initialSession.noiseGateThreshDb)
-    var deEsserAmount by mutableFloatStateOf(initialSession.deEsserAmount)
+    var noiseGateThreshDb by mutableFloatStateOf(safeFloat(initialSession.noiseGateThreshDb, -46f).coerceIn(-60f, -15f))
+    var deEsserAmount by mutableFloatStateOf(safeFloat(initialSession.deEsserAmount, 0.35f).coerceIn(0f, 1f))
     var antiFeedbackEnabled by mutableStateOf(initialSession.antiFeedbackEnabled)
-    var vocalShine by mutableFloatStateOf(initialSession.vocalShine)
+    var vocalShine by mutableFloatStateOf(safeFloat(initialSession.vocalShine, 0.38f).coerceIn(0f, 1f))
 
     // Live Meters & Tap Flash
     var inputPeak by mutableFloatStateOf(0f)
@@ -529,12 +536,12 @@ private class DdmUiController(
     var compReleaseMs by mutableFloatStateOf(initialSession.compReleaseMs)
     var compMakeupDb by mutableFloatStateOf(initialSession.compMakeupDb)
 
-    // Echo 1 (Delay A)
+    // Echo 1 (Delay A — Full 1.0f channel gain so E. LEVEL controls pure loudness without double cut)
     var delayAEnabled by mutableStateOf(initialSession.delayAEnabled)
     var delayAMode by mutableIntStateOf(initialSession.delayAMode.coerceIn(0, 8))
     var delayATimeMs by mutableFloatStateOf(initialSession.delayATimeMs)
     var delayAFeedback by mutableFloatStateOf(initialSession.delayAFeedback)
-    var delayAMix by mutableFloatStateOf(initialSession.delayAMix)
+    var delayAMix by mutableFloatStateOf(1.0f)
     var delayATone by mutableFloatStateOf(initialSession.delayATone)
     var delayAPan by mutableFloatStateOf(initialSession.delayAPan)
 
@@ -551,7 +558,7 @@ private class DdmUiController(
     var delayBypass by mutableStateOf(initialSession.delayBypass)
     var pingPong by mutableStateOf(initialSession.pingPong)
     var holdLoop by mutableStateOf(false)
-    var delayMasterMix by mutableFloatStateOf(initialSession.delayMasterMix)
+    var delayMasterMix by mutableFloatStateOf(safeFloat(initialSession.delayMasterMix, 0.55f).coerceIn(0f, 1f))
     var delayLowCutHz by mutableFloatStateOf(20f)
     var delayHighCutHz by mutableFloatStateOf(19500f)
     var delayStereoWidth by mutableFloatStateOf(initialSession.delayStereoWidth)
@@ -604,7 +611,7 @@ private class DdmUiController(
         compEnabled = compEnabled, compThresholdDb = compThresholdDb, compRatio = compRatio,
         compAttackMs = compAttackMs, compReleaseMs = compReleaseMs, compMakeupDb = compMakeupDb,
         delayAEnabled = delayAEnabled, delayAMode = delayAMode, delayATimeMs = delayATimeMs,
-        delayAFeedback = delayAFeedback, delayAMix = delayAMix, delayATone = delayATone, delayAPan = delayAPan,
+        delayAFeedback = delayAFeedback, delayAMix = 1.0f, delayATone = delayATone, delayAPan = delayAPan,
         delayBEnabled = delayBEnabled, delayBMode = delayBMode, delayBTimeMs = delayBTimeMs,
         delayBFeedback = delayBFeedback, delayBMix = delayBMix, delayBTone = delayBTone, delayBPan = delayBPan,
         delayBypass = delayBypass, pingPong = pingPong, delayMasterMix = delayMasterMix,
@@ -644,7 +651,7 @@ private class DdmUiController(
         NativeAudioBridge.setDelayAMode(delayAMode)
         NativeAudioBridge.setDelayATimeMs(delayATimeMs)
         NativeAudioBridge.setDelayAFeedback(delayAFeedback)
-        NativeAudioBridge.setDelayAMix(delayAMix)
+        NativeAudioBridge.setDelayAMix(1.0f)
         NativeAudioBridge.setDelayATone(delayATone)
         NativeAudioBridge.setDelayAPan(delayAPan)
 
@@ -766,8 +773,8 @@ private class DdmUiController(
     fun applyPreset(preset: DdmPreset) {
         activePresetId = preset.id
         holdLoop = false
-        inputGain = preset.inputGain
-        outputGain = preset.outputGain
+        inputGain = safeFloat(preset.inputGain, 1.25f).coerceIn(0f, 3.0f)
+        outputGain = safeFloat(preset.outputGain, 1.15f).coerceIn(0f, 2.0f)
         softVoiceBoost = preset.softVoiceBoost
         noiseGateEnabled = preset.noiseGateEnabled
         noiseGateThreshDb = preset.noiseGateThreshDb
@@ -793,7 +800,7 @@ private class DdmUiController(
         delayATimeMs = preset.delayATimeMs
         baseTapMsA = preset.delayATimeMs
         delayAFeedback = preset.delayAFeedback
-        delayAMix = preset.delayAMix
+        delayAMix = 1.0f
         delayATone = preset.delayATone
         delayAPan = preset.delayAPan
 
@@ -885,7 +892,7 @@ private class DdmUiController(
     }
 }
 
-// ==================== ROOT COMPOSABLE (TINY & CLEAN) ====================
+// ==================== ROOT COMPOSABLE ====================
 
 @Composable
 fun DigitalDelayMaxApp(
@@ -916,8 +923,9 @@ fun DigitalDelayMaxApp(
 
     val s = remember(state.appLang) { getUiStrings(state.appLang) }
 
-    LaunchedEffect(state.keepScreenOn) {
-        onKeepScreenOnChanged(state.keepScreenOn)
+    // Keep screen awake automatically whenever Live Mic is running (prevents 2-minute sleep kill)
+    LaunchedEffect(state.keepScreenOn, state.isRunning) {
+        onKeepScreenOnChanged(state.keepScreenOn || state.isRunning)
         state.uiPrefs.edit().putBoolean("keep_screen_on", state.keepScreenOn).apply()
     }
     LaunchedEffect(state.backgroundAudioEnabled) {
@@ -950,7 +958,7 @@ fun DigitalDelayMaxApp(
         state.deEsserAmount, state.antiFeedbackEnabled, state.vocalShine,
         state.eqEnabled, state.eqLowGainDb, state.eqMidFreqHz, state.eqMidGainDb, state.eqHighGainDb,
         state.compEnabled, state.compThresholdDb, state.compRatio, state.compMakeupDb,
-        state.delayAMode, state.delayATimeMs, state.delayAFeedback, state.delayAMix, state.delayATone,
+        state.delayAMode, state.delayATimeMs, state.delayAFeedback, state.delayATone,
         state.delayBEnabled, state.delayBMode, state.delayBTimeMs, state.delayBFeedback, state.delayBMix,
         state.pingPong, state.delayMasterMix, state.delayStereoWidth, state.orbitDepth, state.tempoDivision,
         state.reverbEnabled, state.reverbMode, state.reverbRoomSize, state.reverbPreDelayMs, state.reverbMix
@@ -1013,17 +1021,20 @@ fun DigitalDelayMaxApp(
         }
     }
 
-    // Live Meter Polling
+    // Safe Live Meter Polling (100% NaN-proof & exception-safe)
     LaunchedEffect(state.isRunning, state.isRecording) {
         while (state.isRunning) {
-            state.inputPeak = NativeAudioBridge.getInputPeak()
-            state.outputPeak = NativeAudioBridge.getOutputPeak()
-            state.compGrDb = NativeAudioBridge.getCompGainReductionDb()
-            state.isClipping = NativeAudioBridge.isClipping()
-            if (state.isRecording) {
-                state.recordingDurationMs = NativeAudioBridge.getRecordingDurationMs()
+            try {
+                state.inputPeak = safeFloat(NativeAudioBridge.getInputPeak(), 0f).coerceIn(0f, 1.5f)
+                state.outputPeak = safeFloat(NativeAudioBridge.getOutputPeak(), 0f).coerceIn(0f, 1.5f)
+                state.compGrDb = safeFloat(NativeAudioBridge.getCompGainReductionDb(), 0f).coerceIn(-40f, 40f)
+                state.isClipping = NativeAudioBridge.isClipping()
+                if (state.isRecording) {
+                    state.recordingDurationMs = NativeAudioBridge.getRecordingDurationMs().coerceAtLeast(0L)
+                }
+            } catch (_: Throwable) {
             }
-            delay(40)
+            delay(45)
         }
         state.inputPeak = 0f
         state.outputPeak = 0f
@@ -1183,7 +1194,7 @@ private fun PedalTopFaceplate(state: DdmUiController, s: UiStrings) {
             }
         }
 
-        // Row 2: ECHO 1 — 4 Knobs (1-100 on Level & Feedback + 9-Mode Dial)
+        // Row 2: ECHO 1 — 4 Knobs (Direct Full-Loudness E. LEVEL + Rich 45-50 Feedback + 9-Mode Dial)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1198,9 +1209,9 @@ private fun PedalTopFaceplate(state: DdmUiController, s: UiStrings) {
                 locked = state.controlsLocked,
                 onValueChange = { v ->
                     state.delayMasterMix = v
-                    state.delayAMix = (0.55f + v * 0.45f).coerceIn(0f, 1f)
+                    state.delayAMix = 1.0f
+                    NativeAudioBridge.setDelayAMix(1.0f)
                     NativeAudioBridge.setDelayMasterMix(v)
-                    NativeAudioBridge.setDelayAMix(state.delayAMix)
                 }
             )
             PedalBlueKnob(
@@ -1219,7 +1230,7 @@ private fun PedalTopFaceplate(state: DdmUiController, s: UiStrings) {
                 modifier = Modifier.weight(0.86f),
                 title = s.time,
                 value = modeDelayMsToNormalized(state.delayATimeMs, currentModeA),
-                valueLabel = "${state.delayATimeMs.roundToInt()}ms",
+                valueLabel = "${safeRound(state.delayATimeMs, 390)}ms",
                 knobSize = 56.dp,
                 locked = state.controlsLocked,
                 onValueChange = { v ->
@@ -1306,7 +1317,7 @@ private fun PedalTopFaceplate(state: DdmUiController, s: UiStrings) {
                     modifier = Modifier.weight(0.86f),
                     title = "${s.time} 2",
                     value = modeDelayMsToNormalized(state.delayBTimeMs, currentModeB),
-                    valueLabel = "${state.delayBTimeMs.roundToInt()}ms",
+                    valueLabel = "${safeRound(state.delayBTimeMs, 585)}ms",
                     knobSize = 50.dp,
                     locked = state.controlsLocked,
                     onValueChange = { v ->
@@ -1362,14 +1373,18 @@ private fun PedalTopFaceplate(state: DdmUiController, s: UiStrings) {
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
-                    .background(if (state.keepScreenOn) Color(0xFF92400E) else Color(0xFF262A32))
-                    .border(1.dp, if (state.keepScreenOn) DdmColors.amberGold else Color(0xFF3E4451), RoundedCornerShape(10.dp))
+                    .background(if (state.keepScreenOn || state.isRunning) Color(0xFF92400E) else Color(0xFF262A32))
+                    .border(
+                        1.dp,
+                        if (state.keepScreenOn || state.isRunning) DdmColors.amberGold else Color(0xFF3E4451),
+                        RoundedCornerShape(10.dp)
+                    )
                     .clickable { state.keepScreenOn = !state.keepScreenOn }
                     .padding(horizontal = 7.dp, vertical = 2.dp)
             ) {
                 Text(
-                    text = if (state.keepScreenOn) "☀ ON" else "☀ OFF",
-                    color = if (state.keepScreenOn) Color.White else Color(0xFFD1D5DB),
+                    text = if (state.keepScreenOn || state.isRunning) "☀ ON" else "☀ OFF",
+                    color = if (state.keepScreenOn || state.isRunning) Color.White else Color(0xFFD1D5DB),
                     fontSize = 9.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -1669,7 +1684,7 @@ private fun PedalTapTempoPad(
                 )
                 Text(
                     text = if (state.controlsLocked) "${s.tempoLocked} • ${state.tapStateA.bpm} BPM"
-                    else "${s.tapTempo} • ${state.tapStateA.bpm} BPM (${state.delayATimeMs.roundToInt()}ms)",
+                    else "${s.tapTempo} • ${state.tapStateA.bpm} BPM (${safeRound(state.delayATimeMs, 390)}ms)",
                     color = Color(0xFFE5E7EB),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
@@ -1892,7 +1907,7 @@ private fun RecordingsAndFileTab(
             }
         )
         ParameterSlider(
-            label = "Stereo Width (3D Spread): ${(state.delayStereoWidth * 100).roundToInt()}%",
+            label = "Stereo Width (3D Spread): ${safeRound(state.delayStereoWidth * 100f)}%",
             value = state.delayStereoWidth,
             range = 0f..1.5f,
             accentColor = DdmColors.brightBlue,
@@ -1974,7 +1989,7 @@ private fun PresetsTab(state: DdmUiController, s: UiStrings) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(preset.name, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     Text(
-                        text = "$modeTag • ${preset.delayATimeMs.roundToInt()}ms • FB ${toScale100((preset.delayAFeedback / 0.95f).coerceIn(0f, 1f))}" +
+                        text = "$modeTag • ${safeRound(preset.delayATimeMs, 390)}ms • FB ${toScale100((preset.delayAFeedback / 0.95f).coerceIn(0f, 1f))}" +
                             if (preset.delayBEnabled) " • DUAL" else "",
                         color = Color(0xFFE2E8F0),
                         fontSize = 10.5.sp
@@ -2069,13 +2084,13 @@ private fun EqAndReverbTab(state: DdmUiController) {
             Text("3-Band Vocal EQ & Shine", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             Switch(checked = state.eqEnabled, onCheckedChange = { state.eqEnabled = it; NativeAudioBridge.setEqEnabled(it) })
         }
-        ParameterSlider("Vocal Shine (Khanak): ${(state.vocalShine * 100).roundToInt()}%", state.vocalShine, 0f..1f, DdmColors.cyanText) {
+        ParameterSlider("Vocal Shine (Khanak): ${safeRound(state.vocalShine * 100f)}%", state.vocalShine, 0f..1f, DdmColors.cyanText) {
             state.vocalShine = it; NativeAudioBridge.setVocalShine(it)
         }
         ParameterSlider("Low / Bass (180 Hz): ${String.format(Locale.US, "%.1f", state.eqLowGainDb)} dB", state.eqLowGainDb, -12f..12f, DdmColors.ledGreen) {
             state.eqLowGainDb = it; NativeAudioBridge.setEqLowGain(it)
         }
-        ParameterSlider("Mid Frequency: ${state.eqMidFreqHz.roundToInt()} Hz", state.eqMidFreqHz, 600f..5000f, DdmColors.ledGreen) {
+        ParameterSlider("Mid Frequency: ${safeRound(state.eqMidFreqHz, 2500)} Hz", state.eqMidFreqHz, 600f..5000f, DdmColors.ledGreen) {
             state.eqMidFreqHz = it; NativeAudioBridge.setEqMidFreq(it)
         }
         ParameterSlider("Mid Clarity: ${String.format(Locale.US, "%.1f", state.eqMidGainDb)} dB", state.eqMidGainDb, -12f..12f, DdmColors.ledGreen) {
@@ -2092,11 +2107,11 @@ private fun EqAndReverbTab(state: DdmUiController) {
             Switch(checked = state.noiseGateEnabled, onCheckedChange = { state.noiseGateEnabled = it; NativeAudioBridge.setNoiseGateEnabled(it) })
         }
         if (state.noiseGateEnabled) {
-            ParameterSlider("Noise Gate Threshold: ${state.noiseGateThreshDb.roundToInt()} dB", state.noiseGateThreshDb, -60f..-20f, DdmColors.brightBlue) {
+            ParameterSlider("Noise Gate Threshold: ${safeRound(state.noiseGateThreshDb, -46)} dB", state.noiseGateThreshDb, -60f..-20f, DdmColors.brightBlue) {
                 state.noiseGateThreshDb = it; NativeAudioBridge.setNoiseGateThreshold(it)
             }
         }
-        ParameterSlider("Soft De-Esser (S / Sh Control): ${(state.deEsserAmount * 100).roundToInt()}%", state.deEsserAmount, 0f..1f, DdmColors.brightBlue) {
+        ParameterSlider("Soft De-Esser (S / Sh Control): ${safeRound(state.deEsserAmount * 100f)}%", state.deEsserAmount, 0f..1f, DdmColors.brightBlue) {
             state.deEsserAmount = it; NativeAudioBridge.setDeEsserAmount(it)
         }
 
@@ -2105,7 +2120,7 @@ private fun EqAndReverbTab(state: DdmUiController) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column {
                 Text("Studio Vocal Compressor", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                Text("GR: -${abs(state.compGrDb).roundToInt()} dB", color = DdmColors.amberGold, fontSize = 11.sp)
+                Text("GR: -${safeRound(abs(state.compGrDb))} dB", color = DdmColors.amberGold, fontSize = 11.sp)
             }
             Switch(checked = state.compEnabled, onCheckedChange = { state.compEnabled = it; NativeAudioBridge.setCompEnabled(it) })
         }
@@ -2140,19 +2155,19 @@ private fun EqAndReverbTab(state: DdmUiController) {
                 }
             }
         }
-        ParameterSlider("Reverb Mix: ${(state.reverbMix * 100).roundToInt()}%", state.reverbMix, 0f..1f, DdmColors.cyanText) {
+        ParameterSlider("Reverb Mix: ${safeRound(state.reverbMix * 100f)}%", state.reverbMix, 0f..1f, DdmColors.cyanText) {
             state.reverbMix = it; NativeAudioBridge.setReverbMix(it)
         }
-        ParameterSlider("Hall Decay Size: ${(state.reverbRoomSize * 100).roundToInt()}%", state.reverbRoomSize, 0f..1f, DdmColors.cyanText) {
+        ParameterSlider("Hall Decay Size: ${safeRound(state.reverbRoomSize * 100f)}%", state.reverbRoomSize, 0f..1f, DdmColors.cyanText) {
             state.reverbRoomSize = it; NativeAudioBridge.setReverbRoomSize(it)
         }
-        ParameterSlider("Pre-Delay: ${state.reverbPreDelayMs.roundToInt()} ms", state.reverbPreDelayMs, 0f..100f, DdmColors.cyanText) {
+        ParameterSlider("Pre-Delay: ${safeRound(state.reverbPreDelayMs)} ms", state.reverbPreDelayMs, 0f..100f, DdmColors.cyanText) {
             state.reverbPreDelayMs = it; NativeAudioBridge.setReverbPreDelay(it)
         }
     }
 }
 
-// ==================== TAB 5: CLEAN SETTINGS (4 LANGUAGES, SCREEN ON, BACKGROUND, SAFETY, DEVICES, FOOTSWITCH) ====================
+// ==================== TAB 5: CLEAN SETTINGS ====================
 
 @Composable
 private fun SettingsTab(state: DdmUiController, s: UiStrings) {
@@ -2435,16 +2450,16 @@ private fun MicControlPopupSheet(state: DdmUiController, s: UiStrings) {
                 }
             }
 
-            ParameterSlider("${s.inputVol}: ${(state.inputGain * 100).roundToInt()}%", state.inputGain, 0f..3.0f, DdmColors.ledGreen) {
+            ParameterSlider("${s.inputVol}: ${safeRound(state.inputGain * 100f)}%", state.inputGain, 0f..3.0f, DdmColors.ledGreen) {
                 state.inputGain = it; NativeAudioBridge.setInputGain(it)
             }
-            ParameterSlider("${s.outputVol}: ${(state.outputGain * 100).roundToInt()}%", state.outputGain, 0f..1.6f, DdmColors.brightBlue) {
+            ParameterSlider("${s.outputVol}: ${safeRound(state.outputGain * 100f)}%", state.outputGain, 0f..2.0f, DdmColors.brightBlue) {
                 state.outputGain = it; NativeAudioBridge.setOutputGain(it)
             }
-            ParameterSlider("${s.softBoost}: ${(state.softVoiceBoost * 100).roundToInt()}%", state.softVoiceBoost, 0f..1f, DdmColors.amberGold) {
+            ParameterSlider("${s.softBoost}: ${safeRound(state.softVoiceBoost * 100f)}%", state.softVoiceBoost, 0f..1f, DdmColors.amberGold) {
                 state.softVoiceBoost = it; NativeAudioBridge.setSoftVoiceBoost(it)
             }
-            ParameterSlider("${s.swirlOrbit}: ${(state.orbitDepth * 100).roundToInt()}%", state.orbitDepth, 0f..1f, DdmColors.cyanText) {
+            ParameterSlider("${s.swirlOrbit}: ${safeRound(state.orbitDepth * 100f)}%", state.orbitDepth, 0f..1f, DdmColors.cyanText) {
                 state.orbitDepth = it; NativeAudioBridge.setOrbitDepth(it)
             }
             SettingsToggleRow(s.antiSeeti, state.antiFeedbackEnabled, Color(0xFFF87171)) {
@@ -2555,7 +2570,8 @@ private fun SettingsToggleRow(
 
 @Composable
 private fun SegmentedLedRow(label: String, level: Float, isClipping: Boolean) {
-    val activeSegments = (level.coerceIn(0f, 1f) * 10f).roundToInt()
+    val cleanLevel = safeFloat(level, 0f).coerceIn(0f, 1f)
+    val activeSegments = (cleanLevel * 10f).roundToInt().coerceIn(0, 10)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.5.dp)) {
         Text(
             text = label,
@@ -2615,7 +2631,7 @@ private fun PedalBlueKnob(
     locked: Boolean,
     onValueChange: (Float) -> Unit
 ) {
-    val currentValue by rememberUpdatedState(value)
+    val currentValue by rememberUpdatedState(safeFloat(value, 0f).coerceIn(0f, 1f))
     val currentLocked by rememberUpdatedState(locked)
     val currentOnChange by rememberUpdatedState(onValueChange)
 
@@ -2650,7 +2666,7 @@ private fun PedalBlueKnob(
                     radius = r * 0.82f
                 )
                 drawCircle(color = Color.White.copy(alpha = 0.22f), radius = r * 0.78f, style = Stroke(width = 1.5f))
-                val angleDeg = -135f + (value.coerceIn(0f, 1f) * 270f)
+                val angleDeg = -135f + (currentValue * 270f)
                 val rad = (angleDeg - 90f) * (PI / 180.0)
                 drawLine(
                     color = Color(0xFF111317),
@@ -2894,10 +2910,11 @@ private fun ParameterSlider(
     accentColor: Color,
     onValueChange: (Float) -> Unit
 ) {
+    val cleanValue = safeFloat(value, range.start).coerceIn(range.start, range.endInclusive)
     Column {
         Text(label, color = Color(0xFFE2E8F0), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         Slider(
-            value = value,
+            value = cleanValue,
             onValueChange = onValueChange,
             valueRange = range,
             colors = SliderDefaults.colors(
