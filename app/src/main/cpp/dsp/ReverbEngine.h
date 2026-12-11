@@ -1,31 +1,31 @@
 #ifndef DDM_REVERB_ENGINE_H
 #define DDM_REVERB_ENGINE_H
 
-#include <vector>
-#include <array>
-#include <cmath>
 #include <algorithm>
-#include "Smoother.h"
-#include "BiquadFilter.h"
+#include <cmath>
+#include <cstdint>
+#include <vector>
 
 namespace ddm {
 
 struct ReverbParams {
     bool enabled = true;
-    int mode = 0;            // 0 = Hall (Grand Mehfil), 1 = Plate (Studio Vocal), 2 = Room (Acoustic)
-    float roomSize = 0.72f;  // 0.0 to 1.0
-    float damping = 0.45f;   // 0.0 to 1.0
-    float preDelayMs = 28.0f;// 0.0 to 120.0 ms
-    float lowCutHz = 140.0f; // 20.0 to 600.0 Hz
-    float width = 1.0f;      // 0.0 to 1.5
-    float mix = 0.32f;       // 0.0 to 1.0
+    int32_t mode = 0; // 0 = Hall, 1 = Plate, 2 = Room
+    float roomSize = 0.72f;
+    float damping = 0.38f;
+    float preDelayMs = 28.0f;
+    float lowCutHz = 130.0f;
+    float width = 1.10f;
+    float mix = 0.22f;
 };
 
 class ReverbEngine {
 public:
+    static constexpr int kNumCombs = 8;
+    static constexpr int kNumAllpasses = 4;
+
     void prepare(float sampleRate);
     void clear();
-
     void setParams(const ReverbParams& params);
     void processSample(float inL, float inR, float& outL, float& outR);
 
@@ -35,22 +35,26 @@ private:
         int index = 0;
         float filterStore = 0.0f;
 
-        void init(int size) {
-            buffer.assign(std::max(size, 4), 0.0f);
+        void resize(int size) {
+            buffer.assign(std::max(1, size), 0.0f);
             index = 0;
             filterStore = 0.0f;
         }
 
         void clear() {
             std::fill(buffer.begin(), buffer.end(), 0.0f);
-            index = 0;
             filterStore = 0.0f;
         }
 
         inline float process(float input, float feedback, float damp1, float damp2) {
+            if (buffer.empty()) return 0.0f;
             const float output = buffer[index];
             filterStore = (output * damp2) + (filterStore * damp1);
-            buffer[index] = input + (filterStore * feedback);
+            if (!std::isfinite(filterStore) || std::fabs(filterStore) < 1e-20f) {
+                filterStore = 0.0f;
+            }
+            const float nextVal = input + (filterStore * feedback);
+            buffer[index] = std::isfinite(nextVal) ? std::clamp(nextVal, -2.0f, 2.0f) : 0.0f;
             if (++index >= static_cast<int>(buffer.size())) {
                 index = 0;
             }
@@ -62,20 +66,21 @@ private:
         std::vector<float> buffer;
         int index = 0;
 
-        void init(int size) {
-            buffer.assign(std::max(size, 4), 0.0f);
+        void resize(int size) {
+            buffer.assign(std::max(1, size), 0.0f);
             index = 0;
         }
 
         void clear() {
             std::fill(buffer.begin(), buffer.end(), 0.0f);
-            index = 0;
         }
 
         inline float process(float input) {
+            if (buffer.empty()) return input;
             const float bufOut = buffer[index];
             const float output = -input + bufOut;
-            buffer[index] = input + (bufOut * 0.5f);
+            const float nextVal = input + (bufOut * 0.5f);
+            buffer[index] = std::isfinite(nextVal) ? std::clamp(nextVal, -2.0f, 2.0f) : 0.0f;
             if (++index >= static_cast<int>(buffer.size())) {
                 index = 0;
             }
@@ -83,34 +88,25 @@ private:
         }
     };
 
-    static constexpr int kNumCombs = 8;
-    static constexpr int kNumAllpasses = 4;
-
     float mSampleRate = 48000.0f;
     ReverbParams mParams;
 
-    // Pre-delay circular buffer (up to 150ms)
     std::vector<float> mPreDelayBuf;
     int mPreDelayWriteIdx = 0;
+    float mCurrentPreDelaySamples = 0.0f;
+    float mTargetPreDelaySamples = 0.0f;
 
-    // 8 Parallel Combs + 4 Series Allpasses per channel for lush stereo tail
-    std::array<CombFilter, kNumCombs> mCombsL;
-    std::array<CombFilter, kNumCombs> mCombsR;
-    std::array<AllpassFilter, kNumAllpasses> mAllpassesL;
-    std::array<AllpassFilter, kNumAllpasses> mAllpassesR;
+    float mCurrentMix = 0.0f;
+    float mTargetMix = 0.0f;
+    float mSmoothCoeff = 0.002f;
 
-    BiquadFilter mLowCutL;
-    BiquadFilter mLowCutR;
-    float mLastLowCutHz = -1.0f;
+    float mLowCutState = 0.0f;
+    float mLowCutCoeff = 0.017f;
 
-    OnePoleSmoother mPreDelaySmoother;
-    OnePoleSmoother mMixSmoother;
-    OnePoleSmoother mWidthSmoother;
-
-    float mFeedback = 0.84f;
-    float mDamp1 = 0.45f;
-    float mDamp2 = 0.55f;
-    float mModeGain = 0.018f;
+    CombFilter mCombL[kNumCombs];
+    CombFilter mCombR[kNumCombs];
+    AllpassFilter mAllpassL[kNumAllpasses];
+    AllpassFilter mAllpassR[kNumAllpasses];
 };
 
 } // namespace ddm
