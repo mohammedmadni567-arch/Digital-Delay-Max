@@ -6,13 +6,13 @@ namespace {
 constexpr float kTwoPi = 6.28318530718f;
 constexpr float kHalfPi = 1.57079632679f;
 
-// Transparent unity limiter inside feedback loop so repeats stay clean and never sound harsh
+// Transparent unity ceiling inside feedback loop (zero harsh buzz or weird ringing)
 inline float cleanFeedbackGuard(float x) {
     if (!std::isfinite(x)) return 0.0f;
     const float ax = std::fabs(x);
-    if (ax <= 0.82f) return x;
-    const float excess = ax - 0.82f;
-    const float out = 0.82f + 0.16f * std::tanh(excess * 4.0f);
+    if (ax <= 0.86f) return x;
+    const float excess = ax - 0.86f;
+    const float out = 0.86f + 0.12f * std::tanh(excess * 4.5f);
     return (x >= 0.0f) ? out : -out;
 }
 } // namespace
@@ -27,11 +27,12 @@ void DualDelayEngine::prepare(float sampleRate) {
     mBufferBR.assign(mBufferSize, 0.0f);
     mWriteIndex = 0;
 
-    // 45ms equal-power crossfade when turning TIME knob (zero pitch-bend noise)
-    mCrossfadeInc = 1.0f / std::max(1.0f, 0.045f * mSampleRate);
+    // 40ms click-free equal-power crossfade when turning TIME knob
+    mCrossfadeInc = 1.0f / std::max(1.0f, 0.040f * mSampleRate);
 
-    // 110Hz clean high-pass inside feedback loop so long repeats never get muddy
-    mFbHpCoeff = 1.0f - std::exp(-kTwoPi * 110.0f / mSampleRate);
+    // Authentic BOSS DD 180 Hz clean low-cut on repeats ONLY:
+    // Removes "bhaaripan" / mud from echo tails while keeping dry voice 100% untouched
+    mFbHpCoeff = 1.0f - std::exp(-kTwoPi * 180.0f / mSampleRate);
 
     const float initSamplesA = std::clamp(
         (mParamsA.delayTimeMs / 1000.0f) * mSampleRate,
@@ -58,7 +59,7 @@ void DualDelayEngine::prepare(float sampleRate) {
     mSendGateSmoother.prepare(mSampleRate, 20.0f);
     mSendGateSmoother.reset(mBypass ? 0.0f : 1.0f);
 
-    mOrbitDepthSmoother.prepare(mSampleRate, 30.0f);
+    mOrbitDepthSmoother.prepare(mSampleRate, 35.0f);
     mOrbitDepthSmoother.reset(mOrbitDepth);
 
     mFeedbackASmoother.prepare(mSampleRate, 20.0f);
@@ -76,7 +77,7 @@ void DualDelayEngine::prepare(float sampleRate) {
     mPanBSmoother.reset(mParamsB.pan);
 
     mMasterMixSmoother.prepare(mSampleRate, 18.0f);
-    mMasterMixSmoother.reset(0.50f);
+    mMasterMixSmoother.reset(0.52f);
     mStereoWidthSmoother.prepare(mSampleRate, 25.0f);
     mStereoWidthSmoother.reset(1.0f);
 
@@ -151,7 +152,7 @@ void DualDelayEngine::setGlobalParams(
 
     mSendGateSmoother.setTarget(bypass ? 0.0f : 1.0f);
     mMasterMixSmoother.setTarget(std::clamp(masterMix, 0.0f, 1.0f));
-    mStereoWidthSmoother.setTarget(std::clamp(stereoWidth, 0.0f, 1.10f));
+    mStereoWidthSmoother.setTarget(std::clamp(stereoWidth, 0.0f, 1.08f));
     mOrbitDepthSmoother.setTarget(mOrbitDepth);
 }
 
@@ -184,7 +185,6 @@ float DualDelayEngine::readHermite(const std::vector<float>& buffer, float delay
     const float y2 = buffer[i2];
     const float y3 = buffer[i3];
 
-    // 4-point Catmull-Rom / Hermite interpolation (studio clarity)
     const float c0 = y1;
     const float c1 = 0.5f * (y2 - y0);
     const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
@@ -196,47 +196,46 @@ float DualDelayEngine::readHermite(const std::vector<float>& buffer, float delay
 
 float DualDelayEngine::computeFeedbackToneCoeff(float tone, int mode) const {
     const float t = std::clamp(tone, 0.0f, 1.0f);
-    // Authentic BOSS DD-6 Digital modes (0..3): crystal clear hi-fi repeats
-    float cutoffHz = 9500.0f + t * 5500.0f;
+    // Authentic BOSS DD-6 digital HF smoothing (~7.2k - 10.5kHz)
+    // Keeps repeats crisp & natural without metallic/weird ringing on long feedback
+    float cutoffHz = 7200.0f + t * 3300.0f;
 
     switch (mode) {
-        case 4: // ANLG — Classic BOSS DM-2 / Analog warm dark repeats
-            cutoffHz = 1400.0f + t * 1400.0f;
+        case 4: // ANLG — Classic BOSS DM-2 warm analog decay
+            cutoffHz = 2200.0f + t * 1800.0f;
             break;
-        case 5: // TAPE — Roland RE-201 Space Echo warm tape tone
-            cutoffHz = 2100.0f + t * 2000.0f;
+        case 5: // TAPE — Roland Space Echo warm tape decay
+            cutoffHz = 3000.0f + t * 2200.0f;
             break;
-        case 6: // MOD — BOSS DD-7/DD-8 Modulate lush chorus repeats
-            cutoffHz = 6200.0f + t * 4800.0f;
+        case 6: // MOD — BOSS DD Modulate clean shimmering repeats
+            cutoffHz = 6800.0f + t * 3500.0f;
             break;
-        case 7: // WARM — Smooth Pakistani Naat Mehfil velvet tone
-            cutoffHz = 3400.0f + t * 2600.0f;
+        case 7: // WARM — Smooth Naat Mehfil BOSS tone
+            cutoffHz = 4400.0f + t * 2600.0f;
             break;
-        case 8: // DUCK — Studio Auto-Ducking clear repeats
-            cutoffHz = 8500.0f + t * 5000.0f;
+        case 8: // DUCK — Crisp studio auto-ducking
+            cutoffHz = 7800.0f + t * 3200.0f;
             break;
         default:
             break;
     }
 
-    cutoffHz = std::clamp(cutoffHz, 950.0f, mSampleRate * 0.43f);
+    cutoffHz = std::clamp(cutoffHz, 1400.0f, mSampleRate * 0.42f);
     return 1.0f - std::exp(-kTwoPi * cutoffHz / mSampleRate);
 }
 
 float DualDelayEngine::shapeWajdFeedback(float rawFb) const {
-    // Authentic BOSS DD-6 Feedback curve:
-    // 45-50 -> 6 to 8 clean musical repeats, 100 -> long tail without oscillation
+    // True musical BOSS DD-6 feedback curve:
+    // Smooth predictable repeat count, zero sudden howling or weird metallic buildup
     const float x = std::clamp(rawFb, 0.0f, 0.96f);
     if (x <= 0.002f) return 0.0f;
-    const float shaped = 0.91f * std::pow(x, 0.56f);
-    return std::clamp(shaped, 0.0f, 0.89f);
+    const float shaped = 0.87f * std::pow(x, 0.65f);
+    return std::clamp(shaped, 0.0f, 0.86f);
 }
 
 float DualDelayEngine::softSaturateFeedback(float x, int mode) const {
     if (!std::isfinite(x)) return 0.0f;
-    if (mode == 4 || mode == 5) {
-        return std::tanh(x * 0.95f) * 0.98f;
-    }
+    (void)mode;
     return cleanFeedbackGuard(x);
 }
 
@@ -250,16 +249,20 @@ void DualDelayEngine::processSample(float inL, float inR, float& outL, float& ou
     const float sendGate = mSendGateSmoother.process();
     const float masterMix = mMasterMixSmoother.process();
     const float stereoWidth = mStereoWidthSmoother.process();
-    const float pingPongSpread = mOrbitDepthSmoother.process();
+    const float orbitDepth = mOrbitDepthSmoother.process();
 
-    // Modulation LFOs ONLY used in MOD (6) and TAPE (5)
-    mModPhase += (kTwoPi * 0.68f) / mSampleRate;
+    // Exact same smooth revolving Ping-Pong phase as before
+    mOrbitPhaseA += (kTwoPi * 0.30f) / mSampleRate;
+    if (mOrbitPhaseA >= kTwoPi) mOrbitPhaseA -= kTwoPi;
+
+    mOrbitPhaseB -= (kTwoPi * 0.23f) / mSampleRate;
+    if (mOrbitPhaseB < 0.0f) mOrbitPhaseB += kTwoPi;
+
+    // Gentle stereo chorus ONLY used in MOD (mode 6)
+    mModPhase += (kTwoPi * 0.58f) / mSampleRate;
     if (mModPhase >= kTwoPi) mModPhase -= kTwoPi;
 
-    mTapePhase += (kTwoPi * 0.45f) / mSampleRate;
-    if (mTapePhase >= kTwoPi) mTapePhase -= kTwoPi;
-
-    // Auto-Ducking envelope (active ONLY in Mode 8 = DUCK)
+    // Auto-Ducking envelope (ONLY active in Mode 8 = DUCK)
     const float inputMag = std::max(std::fabs(inL), std::fabs(inR));
     const float envAtk = 1.0f - std::exp(-1.0f / (0.014f * mSampleRate));
     const float envRel = 1.0f - std::exp(-1.0f / (0.240f * mSampleRate));
@@ -269,9 +272,9 @@ void DualDelayEngine::processSample(float inL, float inR, float& outL, float& ou
         mDuckInputEnv += envRel * (inputMag - mDuckInputEnv);
     }
 
-    const float duckThresh = 0.028f;
+    const float duckThresh = 0.035f;
     const float duckExcess = std::max(0.0f, mDuckInputEnv - duckThresh);
-    const float duckTarget = std::clamp(1.0f / (1.0f + duckExcess * 15.0f), 0.24f, 1.0f);
+    const float duckTarget = std::clamp(1.0f / (1.0f + duckExcess * 12.0f), 0.26f, 1.0f);
 
     const float targetDuckA = (mParamsA.mode == 8) ? duckTarget : 1.0f;
     const float targetDuckB = (mParamsB.mode == 8) ? duckTarget : 1.0f;
@@ -282,7 +285,7 @@ void DualDelayEngine::processSample(float inL, float inR, float& outL, float& ou
     const float writeInputScale = mHoldLoop ? 0.0f : sendGate;
 
     // =========================================================================
-    // ECHO 1 (DELAY A) — Authentic BOSS DD-6 Delay + Pure Crisp L <-> R Ping-Pong
+    // ECHO 1 (DELAY A) — Clean Light BOSS DD-6 Echo + Same Smooth Ping-Pong
     // =========================================================================
     if (!mIsCrossfadingA && std::fabs(mPendingDelaySamplesA - mCurrentDelaySamplesA) > 1.0f) {
         mNextDelaySamplesA = mPendingDelaySamplesA;
@@ -293,13 +296,9 @@ void DualDelayEngine::processSample(float inL, float inR, float& outL, float& ou
     float modOffsetAL = 0.0f;
     float modOffsetAR = 0.0f;
     if (mParamsA.mode == 6) {
-        const float depthSamples = 0.00145f * mSampleRate;
+        const float depthSamples = 0.00095f * mSampleRate;
         modOffsetAL = std::sin(mModPhase) * depthSamples;
         modOffsetAR = std::cos(mModPhase) * depthSamples;
-    } else if (mParamsA.mode == 5) {
-        const float depthSamples = 0.00020f * mSampleRate;
-        modOffsetAL = std::sin(mTapePhase) * depthSamples;
-        modOffsetAR = std::sin(mTapePhase + 0.4f) * depthSamples;
     }
 
     float tapAL = 0.0f;
@@ -328,14 +327,20 @@ void DualDelayEngine::processSample(float inL, float inR, float& outL, float& ou
         tapAR = readHermite(mBufferAR, mCurrentDelaySamplesA + modOffsetAR);
     }
 
+    // Authentic BOSS DD-6 repeat shaping:
+    // 1) Gentle HF smoothing in feedback loop prevents harsh/weird buildup
+    // 2) Clean 180 Hz high-pass keeps repeats light & airy (zero "bhaaripan")
     const float fbLpCoeffA = computeFeedbackToneCoeff(mParamsA.tone, mParamsA.mode);
     mFbLpStateAL += fbLpCoeffA * (tapAL - mFbLpStateAL);
     mFbLpStateAR += fbLpCoeffA * (tapAR - mFbLpStateAR);
 
     mFbHpStateAL += mFbHpCoeff * (mFbLpStateAL - mFbHpStateAL);
     mFbHpStateAR += mFbHpCoeff * (mFbLpStateAR - mFbHpStateAR);
-    const float cleanFbAL = softSaturateFeedback(mFbLpStateAL - mFbHpStateAL, mParamsA.mode);
-    const float cleanFbAR = softSaturateFeedback(mFbLpStateAR - mFbHpStateAR, mParamsA.mode);
+    const float lightRepeatAL = mFbLpStateAL - mFbHpStateAL;
+    const float lightRepeatAR = mFbLpStateAR - mFbHpStateAR;
+
+    const float cleanFbAL = softSaturateFeedback(lightRepeatAL, mParamsA.mode);
+    const float cleanFbAR = softSaturateFeedback(lightRepeatAR, mParamsA.mode);
 
     const float rawFbA = mFeedbackASmoother.process();
     const float fbGainA = mHoldLoop ? 0.985f : shapeWajdFeedback(rawFbA);
@@ -344,11 +349,10 @@ void DualDelayEngine::processSample(float inL, float inR, float& outL, float& ou
     float writeAR = 0.0f;
 
     if (mPingPong) {
-        // Pure Studio Ping-Pong: Dry Center -> 1st Repeat LEFT -> 2nd Repeat RIGHT -> 3rd LEFT...
+        // Real BOSS DD-6 alternating stereo L -> R -> L -> R bounce
         writeAL = monoIn * writeInputScale + cleanFbAR * fbGainA;
         writeAR = cleanFbAL * fbGainA;
     } else {
-        // Classic BOSS DD-6 Straight Stereo Delay
         writeAL = monoIn * writeInputScale + cleanFbAL * fbGainA;
         writeAR = monoIn * writeInputScale + cleanFbAR * fbGainA;
     }
@@ -356,17 +360,20 @@ void DualDelayEngine::processSample(float inL, float inR, float& outL, float& ou
     mBufferAL[mWriteIndex] = std::isfinite(writeAL) ? std::clamp(writeAL, -1.6f, 1.6f) : 0.0f;
     mBufferAR[mWriteIndex] = std::isfinite(writeAR) ? std::clamp(writeAR, -1.6f, 1.6f) : 0.0f;
 
-    float wetAL = (mParamsA.mode == 4 || mParamsA.mode == 5 || mParamsA.mode == 7) ? mFbLpStateAL : tapAL;
-    float wetAR = (mParamsA.mode == 4 || mParamsA.mode == 5 || mParamsA.mode == 7) ? mFbLpStateAR : tapAR;
+    // Output light, crystal-clear repeats (zero heavy bass buildup)
+    float wetAL = lightRepeatAL;
+    float wetAR = lightRepeatAR;
 
     if (mPingPong) {
-        // Crisp L <-> R separation with gentle 5-15% ear-comfort crossfeed
-        const float bleed = 0.16f - 0.11f * pingPongSpread;
-        const float mainSide = 1.0f - (bleed * 0.30f);
-        const float outAL = wetAL * mainSide + wetAR * bleed;
-        const float outAR = wetAR * mainSide + wetAL * bleed;
-        wetAL = outAL;
-        wetAR = outAR;
+        // Exact same revolving L <-> R Ping-Pong glide as before
+        const float rotAngleA = (0.5f - 0.5f * std::cos(mOrbitPhaseA)) * (kHalfPi * 0.96f) * orbitDepth;
+        const float cA = std::cos(rotAngleA);
+        const float sA = std::sin(rotAngleA);
+
+        const float rotAL = wetAL * cA + wetAR * sA;
+        const float rotAR = wetAL * sA + wetAR * cA;
+        wetAL = rotAL;
+        wetAR = rotAR;
     }
 
     const float mixA = mMixASmoother.process() * mDuckGainA;
@@ -377,7 +384,7 @@ void DualDelayEngine::processSample(float inL, float inR, float& outL, float& ou
     wetAR *= mixA * panAR;
 
     // =========================================================================
-    // ECHO 2 (DELAY B — Dual Echo 2nd Row) — Only active when DUAL is ON
+    // ECHO 2 (DELAY B — Dual Echo 2nd Row) — Clean Light Counter-Revolving Layer
     // =========================================================================
     const float mixB = mMixBSmoother.process() * mDuckGainB;
     float wetBL = 0.0f;
@@ -393,13 +400,9 @@ void DualDelayEngine::processSample(float inL, float inR, float& outL, float& ou
         float modOffsetBL = 0.0f;
         float modOffsetBR = 0.0f;
         if (mParamsB.mode == 6) {
-            const float depthSamples = 0.00150f * mSampleRate;
-            modOffsetBL = std::cos(mModPhase * 1.09f) * depthSamples;
-            modOffsetBR = -std::sin(mModPhase * 1.09f) * depthSamples;
-        } else if (mParamsB.mode == 5) {
-            const float depthSamples = 0.00022f * mSampleRate;
-            modOffsetBL = std::cos(mTapePhase * 0.91f) * depthSamples;
-            modOffsetBR = std::sin(mTapePhase * 0.91f) * depthSamples;
+            const float depthSamples = 0.00105f * mSampleRate;
+            modOffsetBL = std::cos(mModPhase * 1.07f) * depthSamples;
+            modOffsetBR = -std::sin(mModPhase * 1.07f) * depthSamples;
         }
 
         float tapBL = 0.0f;
@@ -434,8 +437,11 @@ void DualDelayEngine::processSample(float inL, float inR, float& outL, float& ou
 
         mFbHpStateBL += mFbHpCoeff * (mFbLpStateBL - mFbHpStateBL);
         mFbHpStateBR += mFbHpCoeff * (mFbLpStateBR - mFbHpStateBR);
-        const float cleanFbBL = softSaturateFeedback(mFbLpStateBL - mFbHpStateBL, mParamsB.mode);
-        const float cleanFbBR = softSaturateFeedback(mFbLpStateBR - mFbHpStateBR, mParamsB.mode);
+        const float lightRepeatBL = mFbLpStateBL - mFbHpStateBL;
+        const float lightRepeatBR = mFbLpStateBR - mFbHpStateBR;
+
+        const float cleanFbBL = softSaturateFeedback(lightRepeatBL, mParamsB.mode);
+        const float cleanFbBR = softSaturateFeedback(lightRepeatBR, mParamsB.mode);
 
         const float rawFbB = mFeedbackBSmoother.process();
         const float fbGainB = mHoldLoop ? 0.985f : shapeWajdFeedback(rawFbB);
@@ -444,7 +450,6 @@ void DualDelayEngine::processSample(float inL, float inR, float& outL, float& ou
         float writeBR = 0.0f;
 
         if (mPingPong) {
-            // Starts on RIGHT and bounces R -> L -> R -> L cleanly opposite Echo 1
             writeBR = monoIn * writeInputScale + cleanFbBL * fbGainB;
             writeBL = cleanFbBR * fbGainB;
         } else {
@@ -455,16 +460,18 @@ void DualDelayEngine::processSample(float inL, float inR, float& outL, float& ou
         mBufferBL[mWriteIndex] = std::isfinite(writeBL) ? std::clamp(writeBL, -1.6f, 1.6f) : 0.0f;
         mBufferBR[mWriteIndex] = std::isfinite(writeBR) ? std::clamp(writeBR, -1.6f, 1.6f) : 0.0f;
 
-        wetBL = (mParamsB.mode == 4 || mParamsB.mode == 5 || mParamsB.mode == 7) ? mFbLpStateBL : tapBL;
-        wetBR = (mParamsB.mode == 4 || mParamsB.mode == 5 || mParamsB.mode == 7) ? mFbLpStateBR : tapBR;
+        wetBL = lightRepeatBL;
+        wetBR = lightRepeatBR;
 
         if (mPingPong) {
-            const float bleedB = 0.16f - 0.11f * pingPongSpread;
-            const float mainSideB = 1.0f - (bleedB * 0.30f);
-            const float outBL = wetBL * mainSideB + wetBR * bleedB;
-            const float outBR = wetBR * mainSideB + wetBL * bleedB;
-            wetBL = outBL;
-            wetBR = outBR;
+            const float rotAngleB = (0.5f - 0.5f * std::cos(mOrbitPhaseB)) * (kHalfPi * 0.96f) * orbitDepth;
+            const float cB = std::cos(rotAngleB);
+            const float sB = std::sin(rotAngleB);
+
+            const float rotBL = wetBL * cB + wetBR * sB;
+            const float rotBR = wetBL * sB + wetBR * cB;
+            wetBL = rotBL;
+            wetBR = rotBR;
         }
 
         const float panB = mPanBSmoother.process();
@@ -489,9 +496,8 @@ void DualDelayEngine::processSample(float inL, float inR, float& outL, float& ou
         totalWetR = mid - side;
     }
 
-    // Authentic BOSS DD-6 E. LEVEL loudness:
-    // 50 = bold clear balanced echo (~90% of vocal), 100 = super strong (~148%)
-    const float wetLevel = (masterMix <= 0.001f) ? 0.0f : (std::pow(masterMix, 0.72f) * 1.48f);
+    // Authentic BOSS DD-6 E. LEVEL loudness
+    const float wetLevel = (masterMix <= 0.001f) ? 0.0f : (std::pow(masterMix, 0.72f) * 1.45f);
     outL = inL + totalWetL * wetLevel;
     outR = inR + totalWetR * wetLevel;
 
