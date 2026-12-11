@@ -14,6 +14,8 @@ namespace ddm {
 
 namespace {
 constexpr float kTwoPi = 6.28318530718f;
+constexpr size_t kInputFifoFrames = 4096; // Power of 2 (~85ms stereo ring buffer)
+constexpr size_t kInputFifoMask = kInputFifoFrames - 1;
 
 void writeLe16(std::ofstream& out, uint16_t v) {
     char b[2] = {
@@ -62,7 +64,17 @@ inline float sanitizeSample(float x) {
     return x;
 }
 
-// 2nd-order Butterworth High-Pass Filter (cascaded twice = 4th-order breath/wind "phad-phad" killer)
+inline float softKneeClip(float x, float thresh, float ceiling) {
+    x = sanitizeSample(x);
+    const float ax = std::fabs(x);
+    if (ax <= thresh) return x;
+    const float headroom = std::max(0.01f, ceiling - thresh);
+    const float excess = (ax - thresh) / headroom;
+    const float out = thresh + headroom * std::tanh(excess);
+    return (x >= 0.0f) ? out : -out;
+}
+
+// Clean 2nd-order Biquad Filter (HPF, LPF, Peaking EQ)
 struct CleanBiquad {
     float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f;
     float a1 = 0.0f, a2 = 0.0f;
@@ -75,9 +87,9 @@ struct CleanBiquad {
 
     void setHighPass(float sampleRate, float freqHz, float q = 0.7071f) {
         const float sr = std::max(sampleRate, 8000.0f);
-        const float w0 = kTwoPi * std::clamp(freqHz, 30.0f, sr * 0.42f) / sr;
+        const float w0 = kTwoPi * std::clamp(freqHz, 25.0f, sr * 0.42f) / sr;
         const float cosW = std::cos(w0);
-        const float alpha = std::sin(w0) / (2.0f * q);
+        const float alpha = std::sin(w0) / (2.0f * std::max(0.2f, q));
         const float a0 = 1.0f + alpha;
 
         b0 = ((1.0f + cosW) * 0.5f) / a0;
@@ -85,6 +97,35 @@ struct CleanBiquad {
         b2 = ((1.0f + cosW) * 0.5f) / a0;
         a1 = (-2.0f * cosW) / a0;
         a2 = (1.0f - alpha) / a0;
+    }
+
+    void setLowPass(float sampleRate, float freqHz, float q = 0.7071f) {
+        const float sr = std::max(sampleRate, 8000.0f);
+        const float w0 = kTwoPi * std::clamp(freqHz, 35.0f, sr * 0.44f) / sr;
+        const float cosW = std::cos(w0);
+        const float alpha = std::sin(w0) / (2.0f * std::max(0.2f, q));
+        const float a0 = 1.0f + alpha;
+
+        b0 = ((1.0f - cosW) * 0.5f) / a0;
+        b1 = (1.0f - cosW) / a0;
+        b2 = ((1.0f - cosW) * 0.5f) / a0;
+        a1 = (-2.0f * cosW) / a0;
+        a2 = (1.0f - alpha) / a0;
+    }
+
+    void setPeakingEq(float sampleRate, float freqHz, float q, float gainDb) {
+        const float sr = std::max(sampleRate, 8000.0f);
+        const float A = std::pow(10.0f, gainDb / 40.0f);
+        const float w0 = kTwoPi * std::clamp(freqHz, 40.0f, sr * 0.42f) / sr;
+        const float cosW = std::cos(w0);
+        const float alpha = std::sin(w0) / (2.0f * std::max(0.2f, q));
+
+        const float a0 = 1.0f + alpha / A;
+        b0 = (1.0f + alpha * A) / a0;
+        b1 = (-2.0f * cosW) / a0;
+        b2 = (1.0f - alpha * A) / a0;
+        a1 = (-2.0f * cosW) / a0;
+        a2 = (1.0f - alpha / A) / a0;
     }
 
     inline float process(float x) {
@@ -95,62 +136,316 @@ struct CleanBiquad {
     }
 };
 
-// Studio Original-Voice Cleanup, Continuous Noise Suppressor & Loud WAV Mastering Maximizer
-struct StudioAudioChain {
-    // 4th-order 115 Hz High-Pass removes wind/breath "phad-phad" & vocal heaviness (100% original voice!)
-    CleanBiquad hpf1L, hpf1R;
-    CleanBiquad hpf2L, hpf2R;
+// Dedicated Input Ring Buffer: Stops sample drops & "phad-phad" jitter between mic and output
+struct InputRingBuffer {
+    float bufL[kInputFifoFrames];
+    float bufR[kInputFifoFrames];
+    size_t writePos = 0;
+    size_t readPos = 0;
+    float lastOutL = 0.0f;
+    float lastOutR = 0.0f;
 
-    // Complementary 1-pole crossover at 4.8 kHz (low + high == exact original signal, zero coloration)
-    float splitLpL = 0.0f, splitLpR = 0.0f;
-    float splitCoeff = 0.45f;
+    void reset() {
+        std::memset(bufL, 0, sizeof(bufL));
+        std::memset(bufR, 0, sizeof(bufR));
+        writePos = 0;
+        readPos = 0;
+        lastOutL = 0.0f;
+        lastOutR = 0.0f;
+    }
 
-    // Continuous 2-band adaptive noise cleaner (silent when speaking AND silent when paused)
-    float hissEnv = 0.0f;
-    float hissFloor = 0.0020f;
-    float hissGain = 1.0f;
+    inline size_t available() const {
+        return (writePos - readPos) & kInputFifoMask;
+    }
 
-    float wideEnv = 0.0f;
-    float wideFloor = 0.0030f;
-    float expGain = 1.0f;
-    int32_t expHoldCounter = 0;
+    inline void push(float l, float r) {
+        const size_t next = (writePos + 1) & kInputFifoMask;
+        if (next == readPos) {
+            readPos = (readPos + 1) & kInputFifoMask;
+        }
+        bufL[writePos] = l;
+        bufR[writePos] = r;
+        writePos = next;
+    }
 
-    // Smooth input underrun protection (eliminates digital micro-dropout "phad-phad")
-    float lastValidInL = 0.0f;
-    float lastValidInR = 0.0f;
+    inline bool pop(float& l, float& r) {
+        if (readPos == writePos) {
+            lastOutL *= 0.96f;
+            lastOutR *= 0.96f;
+            l = lastOutL;
+            r = lastOutR;
+            return false;
+        }
+        l = bufL[readPos];
+        r = bufR[readPos];
+        readPos = (readPos + 1) & kInputFifoMask;
+        lastOutL = l;
+        lastOutR = r;
+        return true;
+    }
 
-    // Dedicated Broadcast WAV Recording Maximizer (loud studio-level WAV with zero clipping)
-    float recRmsSq = 0.0f;
-    float recAgcGain = 1.80f;
-    float recLimEnv = 0.0f;
+    inline void trimToMax(size_t maxFrames) {
+        const size_t avail = available();
+        if (avail > maxFrames) {
+            const size_t drop = avail - maxFrames;
+            readPos = (readPos + drop) & kInputFifoMask;
+        }
+    }
+};
+
+// Phase-Coherent 3-Band Non-Pumping Spectral Denoiser
+// Suppresses internal circuit hiss smoothly BOTH while speaking AND while silent (zero gate pumping!)
+struct ThreeBandDenoiser {
+    // Complementary 1-pole splits at 650 Hz and 3400 Hz (band1 + band2 + band3 == exact original signal)
+    float lp1L = 0.0f, lp1R = 0.0f;
+    float lp2L = 0.0f, lp2R = 0.0f;
+    float c1 = 0.08f;
+    float c2 = 0.35f;
+
+    float env[3] = {0.0f, 0.0f, 0.0f};
+    float floorEst[3] = {0.002f, 0.002f, 0.0025f};
+    float gain[3] = {1.0f, 1.0f, 1.0f};
+
+    float envAtk = 0.1f, envRel = 0.01f;
+    float floorDown = 0.005f, floorUp = 0.0001f;
+    float gainAtk = 0.05f, gainRel = 0.005f;
 
     void prepare(float sampleRate) {
         const float sr = std::max(sampleRate, 8000.0f);
+        c1 = 1.0f - std::exp(-kTwoPi * 650.0f / sr);
+        c2 = 1.0f - std::exp(-kTwoPi * 3400.0f / sr);
 
+        envAtk = 1.0f - std::exp(-1.0f / (0.004f * sr));
+        envRel = 1.0f - std::exp(-1.0f / (0.080f * sr));
+        floorDown = 1.0f - std::exp(-1.0f / (0.160f * sr));
+        floorUp = 1.0f - std::exp(-1.0f / (5.500f * sr)); // Very slow rise so voice never raises noise floor
+        gainAtk = 1.0f - std::exp(-1.0f / (0.005f * sr));
+        gainRel = 1.0f - std::exp(-1.0f / (0.075f * sr));
+
+        reset();
+    }
+
+    void reset() {
+        lp1L = lp1R = 0.0f;
+        lp2L = lp2R = 0.0f;
+        for (int b = 0; b < 3; ++b) {
+            env[b] = 0.0f;
+            floorEst[b] = 0.0018f;
+            gain[b] = 1.0f;
+        }
+    }
+
+    inline void process(float& l, float& r, bool isTk600Mode) {
+        lp1L += c1 * (l - lp1L);
+        lp1R += c1 * (r - lp1R);
+        lp2L += c2 * (l - lp2L);
+        lp2R += c2 * (r - lp2R);
+
+        const float bL[3] = { lp1L, lp2L - lp1L, l - lp2L };
+        const float bR[3] = { lp1R, lp2R - lp1R, r - lp2R };
+
+        // Stronger hiss cleanup in JTS TK-600 mode (higher preamp gain), gentler in Mobile Mic mode
+        const float overSub[3] = {
+            isTk600Mode ? 1.85f : 1.35f,
+            isTk600Mode ? 2.05f : 1.45f,
+            isTk600Mode ? 2.85f : 1.85f
+        };
+        const float minGain[3] = {
+            isTk600Mode ? 0.025f : 0.05f,
+            isTk600Mode ? 0.020f : 0.04f,
+            isTk600Mode ? 0.015f : 0.03f
+        };
+        const float minFloor[3] = {
+            isTk600Mode ? 0.0012f : 0.0007f,
+            isTk600Mode ? 0.0012f : 0.0007f,
+            isTk600Mode ? 0.0018f : 0.0009f
+        };
+        const float maxFloor[3] = {
+            isTk600Mode ? 0.035f : 0.018f,
+            isTk600Mode ? 0.030f : 0.016f,
+            isTk600Mode ? 0.045f : 0.022f
+        };
+
+        float outL = 0.0f;
+        float outR = 0.0f;
+
+        for (int b = 0; b < 3; ++b) {
+            const float mag = std::max(std::fabs(bL[b]), std::fabs(bR[b]));
+            env[b] += ((mag > env[b]) ? envAtk : envRel) * (mag - env[b]);
+
+            if (env[b] < floorEst[b]) {
+                floorEst[b] += floorDown * (env[b] - floorEst[b]);
+            } else {
+                floorEst[b] += floorUp * (env[b] - floorEst[b]);
+            }
+            floorEst[b] = std::clamp(floorEst[b], minFloor[b], maxFloor[b]);
+
+            // Smooth Wiener spectral subtraction per band (no harsh gate switching)
+            const float sigSq = env[b] * env[b];
+            const float noiseSq = (floorEst[b] * overSub[b]) * (floorEst[b] * overSub[b]);
+            float targetGain = (sigSq > noiseSq)
+                ? ((sigSq - noiseSq) / (sigSq + 1e-10f))
+                : 0.0f;
+            targetGain = std::clamp(minGain[b] + (1.0f - minGain[b]) * targetGain, minGain[b], 1.0f);
+
+            gain[b] += ((targetGain > gain[b]) ? gainAtk : gainRel) * (targetGain - gain[b]);
+            outL += bL[b] * gain[b];
+            outR += bR[b] * gain[b];
+        }
+
+        l = sanitizeSample(outL);
+        r = sanitizeSample(outR);
+    }
+};
+
+// Stage PA Subwoofer "Bhum-Bhum" Transient Generator:
+// - ZERO bass on normal/soft voice (100% light original vocal)
+// - Triggers deep warm 46-94 Hz PA cabinet "bhum..." ONLY when reciter hits a sudden loud "jhatka" word
+struct StageBhumGenerator {
+    CleanBiquad fundLp;     // Isolates vocal fundamental (~215 Hz) for pitch-tracked sub-octave
+    CleanBiquad subLp;      // Shapes warm 94 Hz PA subwoofer cabinet resonance
+    CleanBiquad subHp;      // Removes sub-46 Hz rumble so earphones/speakers stay clean
+
+    float fastEnv = 0.0f;
+    float slowEnv = 0.0f;
+    float fundEnv = 0.0f;
+    float bhumEnv = 0.0f;
+
+    bool wasPositive = false;
+    float subSign = 1.0f;
+
+    float fastAtk = 0.1f, fastRel = 0.01f;
+    float slowAtk = 0.01f, slowRel = 0.005f;
+    float bhumAtk = 0.05f, bhumRel = 0.002f;
+
+    void prepare(float sampleRate) {
+        const float sr = std::max(sampleRate, 8000.0f);
+        fundLp.reset();
+        fundLp.setLowPass(sr, 215.0f, 0.7071f);
+
+        subLp.reset();
+        subLp.setLowPass(sr, 94.0f, 1.55f); // Warm PA subwoofer cabinet resonance around 75-94 Hz
+
+        subHp.reset();
+        subHp.setHighPass(sr, 46.0f, 0.7071f);
+
+        fastAtk = 1.0f - std::exp(-1.0f / (0.003f * sr));
+        fastRel = 1.0f - std::exp(-1.0f / (0.032f * sr));
+        slowAtk = 1.0f - std::exp(-1.0f / (0.068f * sr));
+        slowRel = 1.0f - std::exp(-1.0f / (0.190f * sr));
+        bhumAtk = 1.0f - std::exp(-1.0f / (0.012f * sr));
+        bhumRel = 1.0f - std::exp(-1.0f / (0.215f * sr)); // Natural big-speaker "bhum..." bloom decay
+
+        reset();
+    }
+
+    void reset() {
+        fundLp.reset();
+        subLp.reset();
+        subHp.reset();
+        fastEnv = 0.0f;
+        slowEnv = 0.0f;
+        fundEnv = 0.0f;
+        bhumEnv = 0.0f;
+        wasPositive = false;
+        subSign = 1.0f;
+    }
+
+    inline float process(float dryMono, float amount) {
+        if (amount <= 0.005f) {
+            return 0.0f;
+        }
+
+        const float absIn = std::fabs(dryMono);
+        fastEnv += ((absIn > fastEnv) ? fastAtk : fastRel) * (absIn - fastEnv);
+        slowEnv += ((absIn > slowEnv) ? slowAtk : slowRel) * (absIn - slowEnv);
+
+        // Jhatka (sudden punch) detector: ONLY fires when fast vocal attack spikes sharply above steady voice!
+        float jhatkaTarget = 0.0f;
+        if (fastEnv > 0.075f && fastEnv > (slowEnv * 1.24f)) {
+            const float jump = (fastEnv - slowEnv * 1.24f) * 5.2f;
+            jhatkaTarget = std::clamp(jump, 0.0f, 1.0f);
+        }
+        bhumEnv += ((jhatkaTarget > bhumEnv) ? bhumAtk : bhumRel) * (jhatkaTarget - bhumEnv);
+
+        // Pitch-tracked sub-octave divider driven by reciter's own vocal fundamental
+        const float fund = fundLp.process(dryMono);
+        const float absFund = std::fabs(fund);
+        fundEnv += ((absFund > fundEnv) ? fastAtk : fastRel) * (absFund - fundEnv);
+
+        if (!wasPositive && fund > 0.0025f) {
+            wasPositive = true;
+            subSign = -subSign;
+        } else if (wasPositive && fund < -0.0025f) {
+            wasPositive = false;
+        }
+
+        // Pure warm subwoofer cabinet wave (46-94 Hz), gated strictly by the jhatka envelope
+        const float rawSub = subSign * std::clamp(fundEnv * 2.4f, 0.0f, 0.85f);
+        const float shapedSub = subHp.process(subLp.process(rawSub));
+
+        if (bhumEnv <= 0.001f) {
+            return 0.0f;
+        }
+
+        const float shapedEnv = bhumEnv * (0.45f + 0.55f * bhumEnv);
+        const float subOut = shapedSub * shapedEnv * amount * 1.15f;
+        return softKneeClip(subOut, 0.28f, 0.44f);
+    }
+};
+
+// Complete Studio Audio State (Zero header changes required)
+struct StudioAudioChain {
+    InputRingBuffer inputFifo;
+
+    // 4th-order High-Pass (135 Hz in JTS TK-600 mode, 105 Hz in Mobile Mic mode)
+    CleanBiquad hpf1L, hpf1R;
+    CleanBiquad hpf2L, hpf2R;
+
+    // Subtle proximity mud dip at 260 Hz ONLY active in JTS TK-600 mode (gives open, light vocal feel)
+    CleanBiquad tkMudDipL, tkMudDipR;
+
+    ThreeBandDenoiser denoiser;
+    StageBhumGenerator stageBhum;
+
+    bool lastTk600Mode = true;
+    float preampGainSmooth = 3.25f;
+    float sampleRate = 48000.0f;
+
+    // Dedicated Loud WAV Recording Mastering Maximizer
+    float recRmsSq = 0.0f;
+    float recAgcGain = 1.0f;
+    float recLimEnv = 0.0f;
+
+    void configureMicMode(bool isTk600) {
+        const float sr = std::max(sampleRate, 8000.0f);
+        const float hpFreq = isTk600 ? 135.0f : 105.0f;
+        hpf1L.setHighPass(sr, hpFreq, 0.5412f);
+        hpf1R.setHighPass(sr, hpFreq, 0.5412f);
+        hpf2L.setHighPass(sr, hpFreq, 1.3065f);
+        hpf2R.setHighPass(sr, hpFreq, 1.3065f);
+
+        // Gently lightens TK-600 close-mic boxiness without thinning the voice
+        tkMudDipL.setPeakingEq(sr, 260.0f, 1.1f, isTk600 ? -2.2f : 0.0f);
+        tkMudDipR.setPeakingEq(sr, 260.0f, 1.1f, isTk600 ? -2.2f : 0.0f);
+
+        lastTk600Mode = isTk600;
+    }
+
+    void prepare(float sr, bool initialTk600) {
+        sampleRate = std::max(sr, 8000.0f);
+        inputFifo.reset();
         hpf1L.reset(); hpf1R.reset();
         hpf2L.reset(); hpf2R.reset();
-        hpf1L.setHighPass(sr, 115.0f, 0.5412f);
-        hpf1R.setHighPass(sr, 115.0f, 0.5412f);
-        hpf2L.setHighPass(sr, 115.0f, 1.3065f);
-        hpf2R.setHighPass(sr, 115.0f, 1.3065f);
+        tkMudDipL.reset(); tkMudDipR.reset();
 
-        splitLpL = splitLpR = 0.0f;
-        splitCoeff = 1.0f - std::exp(-kTwoPi * 4800.0f / sr);
+        configureMicMode(initialTk600);
+        denoiser.prepare(sampleRate);
+        stageBhum.prepare(sampleRate);
 
-        hissEnv = 0.0f;
-        hissFloor = 0.0020f;
-        hissGain = 1.0f;
-
-        wideEnv = 0.0f;
-        wideFloor = 0.0030f;
-        expGain = 1.0f;
-        expHoldCounter = 0;
-
-        lastValidInL = 0.0f;
-        lastValidInR = 0.0f;
-
+        preampGainSmooth = initialTk600 ? 3.25f : 1.0f;
         recRmsSq = 0.0f;
-        recAgcGain = 1.80f;
+        recAgcGain = 1.0f;
         recLimEnv = 0.0f;
     }
 };
@@ -177,9 +472,11 @@ void AudioEngine::prepareSmartVocalDsp(float sampleRate) {
     mLimiterEnv = 0.0f;
     mLastShineAmount = -1.0f;
 
-    gStudio.prepare(sampleRate);
+    // mNoiseGateEnabled carries Mic Mode cleanly (true = JTS TK-600 Dynamic Mic, false = Mobile Mic)
+    const bool isTk600 = mNoiseGateEnabled.load(std::memory_order_relaxed);
+    gStudio.prepare(sampleRate, isTk600);
 
-    // Extra legacy filters kept completely bypassed for 100% original voice & zero whistling
+    // Legacy filters kept bypassed for 100% clean original voice
     mDeEsserDetectL.reset();
     mDeEsserDetectR.reset();
     mShineFilterL.reset();
@@ -248,7 +545,6 @@ bool AudioEngine::openStreamsLocked() {
     int32_t burstFrames = mOutputStream->getFramesPerBurst();
     mOutputChannelCount = std::max(1, mOutputStream->getChannelCount());
 
-    // Ultra-stable low-latency buffer (prevents micro-underrun "phad-phad" on all devices)
     if (burstFrames > 0) {
         const int32_t targetBuffer = std::max(burstFrames * 2, 384);
         mOutputStream->setBufferSizeInFrames(targetBuffer);
@@ -269,7 +565,7 @@ bool AudioEngine::openStreamsLocked() {
     mDualDelay.prepare(sampleRateFloat);
     mReverb.prepare(sampleRateFloat);
 
-    // Clean Natural Mic Preset: Generic / Unprocessed (zero phone-call AGC distortion on loud singing)
+    // Prefer Unprocessed first for dynamic mic / clean audio (no phone-call AGC pumping!)
     auto tryOpenInput = [&](oboe::PerformanceMode perfMode, oboe::InputPreset preset, int32_t deviceId) -> oboe::Result {
         oboe::AudioStreamBuilder inBuilder;
         inBuilder.setDirection(oboe::Direction::Input)
@@ -287,15 +583,15 @@ bool AudioEngine::openStreamsLocked() {
         return inBuilder.openStream(mInputStream);
     };
 
-    oboe::Result inResult = tryOpenInput(oboe::PerformanceMode::LowLatency, oboe::InputPreset::Generic, mInputDeviceId);
+    oboe::Result inResult = tryOpenInput(oboe::PerformanceMode::LowLatency, oboe::InputPreset::Unprocessed, mInputDeviceId);
     if (inResult != oboe::Result::OK) {
-        inResult = tryOpenInput(oboe::PerformanceMode::LowLatency, oboe::InputPreset::Unprocessed, mInputDeviceId);
+        inResult = tryOpenInput(oboe::PerformanceMode::LowLatency, oboe::InputPreset::Generic, mInputDeviceId);
     }
     if (inResult != oboe::Result::OK) {
         inResult = tryOpenInput(oboe::PerformanceMode::LowLatency, oboe::InputPreset::VoiceRecognition, mInputDeviceId);
     }
     if (inResult != oboe::Result::OK && mInputDeviceId != oboe::kUnspecified) {
-        inResult = tryOpenInput(oboe::PerformanceMode::LowLatency, oboe::InputPreset::Generic, oboe::kUnspecified);
+        inResult = tryOpenInput(oboe::PerformanceMode::LowLatency, oboe::InputPreset::Unprocessed, oboe::kUnspecified);
     }
     if (inResult != oboe::Result::OK) {
         inResult = tryOpenInput(oboe::PerformanceMode::None, oboe::InputPreset::Generic, oboe::kUnspecified);
@@ -313,10 +609,10 @@ bool AudioEngine::openStreamsLocked() {
     mDrainInputPending.store(false, std::memory_order_relaxed);
     mIsRunning.store(true, std::memory_order_release);
 
-    // Pre-start input 10ms ahead of output so input FIFO has a clean cushion (eliminates "phad-phad")
+    // Pre-start input 14ms before output so dedicated ring buffer starts with a clean cushion
     oboe::Result startIn = mInputStream->requestStart();
     if (startIn == oboe::Result::OK) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        std::this_thread::sleep_for(std::chrono::milliseconds(14));
     }
     oboe::Result startOut = mOutputStream->requestStart();
 
@@ -380,7 +676,7 @@ void AudioEngine::setBypass(bool bypass) {
     mBypass.store(bypass, std::memory_order_relaxed);
 }
 
-// Smart Vocal Polish Controls
+// Smart Controls (mNoiseGateEnabled = JTS TK-600 Mode; mVocalShine = Stage Bass Punch "Bhum-Bhum")
 void AudioEngine::setSoftVoiceBoost(float amount) {
     mSoftVoiceBoost.store(std::clamp(amount, 0.0f, 1.0f), std::memory_order_relaxed);
 }
@@ -684,12 +980,7 @@ void AudioEngine::recorderThreadLoop(std::string filePath, int32_t sampleRate) {
 }
 
 inline float AudioEngine::brickwallLimit(float sample) {
-    sample = sanitizeSample(sample);
-    const float ax = std::fabs(sample);
-    if (ax <= 0.90f) return sample;
-    const float excess = ax - 0.90f;
-    const float out = 0.90f + 0.068f * std::tanh(excess * 10.5f);
-    return (sample >= 0.0f) ? out : -out;
+    return softKneeClip(sample, 0.89f, 0.965f);
 }
 
 oboe::DataCallbackResult AudioEngine::onAudioReady(
@@ -717,30 +1008,21 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         return oboe::DataCallbackResult::Continue;
     }
 
-    auto readResult = mInputStream->read(mInputScratch.data(), framesToProcess, 0);
-    int32_t framesRead = (readResult && readResult.value() > 0) ? std::min(readResult.value(), framesToProcess) : 0;
-
-    // Smooth decay-fill on rare micro-underruns instead of sharp 0.0 drop (eliminates "phad-phad" clicks)
-    if (framesRead > 0) {
-        gStudio.lastValidInL = sanitizeSample(mInputScratch[(framesRead - 1) * inCh]);
-        gStudio.lastValidInR = (inCh > 1)
-            ? sanitizeSample(mInputScratch[(framesRead - 1) * inCh + 1])
-            : gStudio.lastValidInL;
-    }
-    if (framesRead < framesToProcess) {
-        float holdL = gStudio.lastValidInL;
-        float holdR = gStudio.lastValidInR;
-        for (int32_t i = framesRead; i < framesToProcess; ++i) {
-            holdL *= 0.965f;
-            holdR *= 0.965f;
-            mInputScratch[i * inCh] = holdL;
-            if (inCh > 1) {
-                mInputScratch[i * inCh + 1] = holdR;
-            }
+    // 1. Drain ALL available input frames into dedicated Ring Buffer (eliminates sample drops & "phad-phad"!)
+    for (int readTry = 0; readTry < 4; ++readTry) {
+        auto readResult = mInputStream->read(mInputScratch.data(), framesToProcess, 0);
+        if (!readResult || readResult.value() <= 0) break;
+        const int32_t got = std::min(readResult.value(), framesToProcess);
+        for (int32_t i = 0; i < got; ++i) {
+            const float l = sanitizeSample(mInputScratch[i * inCh]);
+            const float r = (inCh > 1) ? sanitizeSample(mInputScratch[i * inCh + 1]) : l;
+            gStudio.inputFifo.push(l, r);
         }
-        gStudio.lastValidInL = holdL;
-        gStudio.lastValidInR = holdR;
+        if (got < framesToProcess) break;
     }
+
+    // Keep ring buffer cushion ultra-low-latency (max ~4 bursts)
+    gStudio.inputFifo.trimToMax(static_cast<size_t>(std::max(framesToProcess * 4, 768)));
 
     if (mClearDelayRequested.exchange(false, std::memory_order_relaxed)) {
         mDualDelay.clear();
@@ -751,30 +1033,36 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
 
     const float sr = static_cast<float>(std::max(8000, mSampleRate.load(std::memory_order_relaxed)));
 
+    // Mic Mode Switch (true = JTS TK-600 Dynamic Mic High-Gain Mode, false = Mobile Mic Mode)
+    const bool isTk600Mode = mNoiseGateEnabled.load(std::memory_order_relaxed);
+    if (isTk600Mode != gStudio.lastTk600Mode) {
+        gStudio.configureMicMode(isTk600Mode);
+    }
+
+    // Stage PA Subwoofer "Bhum-Bhum" Punch Amount (0.0 = OFF, up to 1.0 = Deep Stage Punch)
+    const float bhumAmount = mVocalShine.load(std::memory_order_relaxed);
+
     mInputGainSmoother.setTarget(mTargetInputGain.load(std::memory_order_relaxed));
     mOutputGainSmoother.setTarget(mTargetOutputGain.load(std::memory_order_relaxed));
 
     const float softBoost = mSoftVoiceBoost.load(std::memory_order_relaxed);
-    const bool noiseCleanOn = mNoiseGateEnabled.load(std::memory_order_relaxed);
-    const float gateThreshLin = std::pow(10.0f, mNoiseGateThreshDb.load(std::memory_order_relaxed) / 20.0f);
-    const int32_t expHoldFrames = static_cast<int32_t>(0.220f * sr);
 
-    // Flat & natural Vocal EQ + gentle Compressor (default low boost zeroed out so dry voice stays 100% original)
+    // Light & Transparent Vocal EQ + Gentle Compressor (Zero heavy mud or gain stacking)
     VocalEqParams eqParams;
     eqParams.enabled = mEqEnabled.load(std::memory_order_relaxed);
-    eqParams.lowGainDb = std::clamp(mEqLowGainDb.load(std::memory_order_relaxed) - 1.2f, -12.0f, 10.0f);
+    eqParams.lowGainDb = std::clamp(mEqLowGainDb.load(std::memory_order_relaxed) - 1.2f, -12.0f, 8.0f);
     eqParams.midFreqHz = mEqMidFreqHz.load(std::memory_order_relaxed);
-    eqParams.midGainDb = std::clamp(mEqMidGainDb.load(std::memory_order_relaxed) * 0.60f, -10.0f, 10.0f);
+    eqParams.midGainDb = std::clamp(mEqMidGainDb.load(std::memory_order_relaxed) * 0.65f, -10.0f, 10.0f);
     eqParams.highGainDb = std::clamp(mEqHighGainDb.load(std::memory_order_relaxed) * 0.60f, -10.0f, 10.0f);
     mVocalChain.setEqParams(eqParams);
 
     VocalCompParams compParams;
     compParams.enabled = mCompEnabled.load(std::memory_order_relaxed);
     compParams.thresholdDb = mCompThresholdDb.load(std::memory_order_relaxed);
-    compParams.ratio = std::clamp(mCompRatio.load(std::memory_order_relaxed), 1.0f, 5.0f);
+    compParams.ratio = std::clamp(mCompRatio.load(std::memory_order_relaxed), 1.0f, 4.5f);
     compParams.attackMs = mCompAttackMs.load(std::memory_order_relaxed);
     compParams.releaseMs = mCompReleaseMs.load(std::memory_order_relaxed);
-    compParams.makeupGainDb = std::clamp(mCompMakeupDb.load(std::memory_order_relaxed) * 0.55f, 0.0f, 8.0f);
+    compParams.makeupGainDb = std::clamp(mCompMakeupDb.load(std::memory_order_relaxed) * 0.45f, 0.0f, 6.0f);
     mVocalChain.setCompParams(compParams);
 
     // Delay Engine A (Echo 1) & B (Echo 2)
@@ -823,142 +1111,106 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
     revParams.mix = mReverbMix.load(std::memory_order_relaxed);
     mReverb.setParams(revParams);
 
-    const float envFastAtk = 1.0f - std::exp(-1.0f / (0.003f * sr));
-    const float envMedRel = 1.0f - std::exp(-1.0f / (0.120f * sr));
-    const float floorDown = 1.0f - std::exp(-1.0f / (0.150f * sr));
-    const float floorUp = 1.0f - std::exp(-1.0f / (3.500f * sr));
+    const float preampSmoothCoeff = 1.0f - std::exp(-1.0f / (0.025f * sr));
+    const float targetPreamp = isTk600Mode ? 3.25f : 1.0f;
 
-    const float expAtk = 1.0f - std::exp(-1.0f / (0.004f * sr));
-    const float expRel = 1.0f - std::exp(-1.0f / (0.280f * sr));
-
-    const float hissGainAtk = 1.0f - std::exp(-1.0f / (0.006f * sr));
-    const float hissGainRel = 1.0f - std::exp(-1.0f / (0.085f * sr));
-
-    const float lvlAtk = 1.0f - std::exp(-1.0f / (0.035f * sr));
-    const float lvlRel = 1.0f - std::exp(-1.0f / (0.350f * sr));
+    const float lvlAtk = 1.0f - std::exp(-1.0f / (0.040f * sr));
+    const float lvlRel = 1.0f - std::exp(-1.0f / (0.380f * sr));
 
     const float limAtk = 1.0f - std::exp(-1.0f / (0.0012f * sr));
-    const float limRel = 1.0f - std::exp(-1.0f / (0.085f * sr));
+    const float limRel = 1.0f - std::exp(-1.0f / (0.090f * sr));
 
-    const float recRmsCoeff = 1.0f - std::exp(-1.0f / (0.085f * sr));
+    const float recRmsCoeff = 1.0f - std::exp(-1.0f / (0.090f * sr));
     const float recAgcAtk = 1.0f - std::exp(-1.0f / (0.035f * sr));
-    const float recAgcRel = 1.0f - std::exp(-1.0f / (0.480f * sr));
+    const float recAgcRel = 1.0f - std::exp(-1.0f / (0.520f * sr));
 
     const bool recordingNow = mIsRecording.load(std::memory_order_acquire);
     size_t recWrite = mRecWritePos.load(std::memory_order_relaxed);
     const size_t recRead = mRecReadPos.load(std::memory_order_acquire);
+
+    if (!recordingNow) {
+        gStudio.recRmsSq = 0.0f;
+        gStudio.recAgcGain = 1.0f;
+        gStudio.recLimEnv = 0.0f;
+    }
 
     float localInPeak = 0.0f;
     float localOutPeak = 0.0f;
     bool clipped = false;
 
     for (int32_t i = 0; i < framesToProcess; ++i) {
-        const float inGain = mInputGainSmoother.process();
+        float inL = 0.0f;
+        float inR = 0.0f;
+        gStudio.inputFifo.pop(inL, inR);
+
+        gStudio.preampGainSmooth += preampSmoothCoeff * (targetPreamp - gStudio.preampGainSmooth);
+        const float inGain = mInputGainSmoother.process() * gStudio.preampGainSmooth;
         const float outGain = mOutputGainSmoother.process();
 
-        float inL = sanitizeSample(mInputScratch[i * inCh]) * inGain;
-        float inR = sanitizeSample((inCh > 1) ? mInputScratch[i * inCh + 1] : mInputScratch[i * inCh]) * inGain;
+        // Single clean preamp stage with smooth overload guard (no digital harshness on loud words)
+        inL = softKneeClip(inL * inGain, 0.82f, 0.96f);
+        inR = softKneeClip(inR * inGain, 0.82f, 0.96f);
 
-        // 1. 4th-Order 115 Hz Breath/Wind Filter: Kills "phad-phad" & heavy mud, preserves full original voice
+        // 2. Breath/Wind High-Pass + TK-600 Lightness (135 Hz + gentle 260 Hz dip in TK-600 mode)
         inL = gStudio.hpf2L.process(gStudio.hpf1L.process(inL));
         inR = gStudio.hpf2R.process(gStudio.hpf1R.process(inR));
+        if (isTk600Mode) {
+            inL = gStudio.tkMudDipL.process(inL);
+            inR = gStudio.tkMudDipR.process(inR);
+        }
 
         const float rawAbs = std::max(std::fabs(inL), std::fabs(inR));
         localInPeak = std::max(localInPeak, rawAbs);
 
-        // 2. Continuous 2-Band Adaptive Noise Cleaner (Clean BOTH while speaking AND while silent!)
-        if (noiseCleanOn) {
-            gStudio.splitLpL += gStudio.splitCoeff * (inL - gStudio.splitLpL);
-            gStudio.splitLpR += gStudio.splitCoeff * (inR - gStudio.splitLpR);
-            const float lowL = gStudio.splitLpL;
-            const float lowR = gStudio.splitLpR;
-            const float highL = inL - lowL;
-            const float highR = inR - lowR;
+        // 3. 3-Band Continuous Non-Pumping Denoiser (clean BOTH while speaking & silent!)
+        gStudio.denoiser.process(inL, inR, isTk600Mode);
 
-            const float highAbs = std::max(std::fabs(highL), std::fabs(highR));
-            gStudio.hissEnv += ((highAbs > gStudio.hissEnv) ? envFastAtk : envMedRel) * (highAbs - gStudio.hissEnv);
-            if (gStudio.hissEnv < gStudio.hissFloor) {
-                gStudio.hissFloor += floorDown * (gStudio.hissEnv - gStudio.hissFloor);
-            } else {
-                gStudio.hissFloor += floorUp * (gStudio.hissEnv - gStudio.hissFloor);
-            }
-            gStudio.hissFloor = std::clamp(gStudio.hissFloor, 0.0005f, 0.025f);
-
-            const float hissThresh = std::max(gStudio.hissFloor * 2.4f, gateThreshLin * 0.45f);
-            float targetHissGain = 1.0f;
-            if (gStudio.hissEnv < hissThresh) {
-                const float ratio = gStudio.hissEnv / std::max(hissThresh, 0.0001f);
-                targetHissGain = std::clamp(0.14f + 0.86f * (ratio * ratio), 0.14f, 1.0f);
-            }
-            gStudio.hissGain += ((targetHissGain > gStudio.hissGain) ? hissGainAtk : hissGainRel) * (targetHissGain - gStudio.hissGain);
-
-            inL = lowL + highL * gStudio.hissGain;
-            inR = lowR + highR * gStudio.hissGain;
-
-            const float cleanAbs = std::max(std::fabs(inL), std::fabs(inR));
-            gStudio.wideEnv += ((cleanAbs > gStudio.wideEnv) ? envFastAtk : envMedRel) * (cleanAbs - gStudio.wideEnv);
-            if (gStudio.wideEnv < gStudio.wideFloor) {
-                gStudio.wideFloor += floorDown * (gStudio.wideEnv - gStudio.wideFloor);
-            } else {
-                gStudio.wideFloor += floorUp * (gStudio.wideEnv - gStudio.wideFloor);
-            }
-            gStudio.wideFloor = std::clamp(gStudio.wideFloor, 0.0008f, 0.030f);
-
-            const float openThresh = std::max(gateThreshLin, gStudio.wideFloor * 2.1f);
-            float targetExpGain = 1.0f;
-            if (gStudio.wideEnv >= openThresh) {
-                gStudio.expHoldCounter = expHoldFrames;
-                targetExpGain = 1.0f;
-            } else if (gStudio.expHoldCounter > 0) {
-                gStudio.expHoldCounter--;
-                targetExpGain = 1.0f;
-            } else {
-                const float ratio = std::clamp(gStudio.wideEnv / std::max(openThresh, 0.0001f), 0.0f, 1.0f);
-                targetExpGain = std::clamp(0.015f + 0.985f * (ratio * ratio), 0.015f, 1.0f);
-            }
-            gStudio.expGain += ((targetExpGain > gStudio.expGain) ? expAtk : expRel) * (targetExpGain - gStudio.expGain);
-            inL *= gStudio.expGain;
-            inR *= gStudio.expGain;
-        } else {
-            gStudio.expGain = 1.0f;
-        }
-
-        // 3. Noise-Safe Gentle Optical Voice Leveler (lifts quiet singing, NEVER pumps background noise)
+        // 4. Noise-Safe Gentle Voice Leveler (lifts quiet vocals cleanly without ever pumping hiss)
         if (softBoost > 0.01f) {
-            const float gatedAbs = std::max(std::fabs(inL), std::fabs(inR));
-            if (gatedAbs > mLevelerEnv) {
-                mLevelerEnv += lvlAtk * (gatedAbs - mLevelerEnv);
+            const float cleanAbs = std::max(std::fabs(inL), std::fabs(inR));
+            if (cleanAbs > mLevelerEnv) {
+                mLevelerEnv += lvlAtk * (cleanAbs - mLevelerEnv);
             } else {
-                mLevelerEnv += lvlRel * (gatedAbs - mLevelerEnv);
+                mLevelerEnv += lvlRel * (cleanAbs - mLevelerEnv);
             }
 
             float targetLvlGain = 1.0f;
-            if (gStudio.expGain > 0.75f && mLevelerEnv > std::max(gateThreshLin * 2.2f, gStudio.wideFloor * 3.5f)) {
-                const float targetLevel = 0.28f + softBoost * 0.10f;
-                const float maxLift = 1.0f + softBoost * 0.95f;
-                targetLvlGain = std::clamp(targetLevel / std::max(mLevelerEnv, 0.030f), 0.55f, maxLift);
+            if (mLevelerEnv > 0.025f) {
+                const float targetLevel = 0.28f + softBoost * 0.09f;
+                const float maxLift = 1.0f + softBoost * 0.68f;
+                targetLvlGain = std::clamp(targetLevel / mLevelerEnv, 0.62f, maxLift);
             }
             mLevelerGain += ((targetLvlGain < mLevelerGain) ? lvlAtk : lvlRel) * (targetLvlGain - mLevelerGain);
             inL *= mLevelerGain;
             inR *= mLevelerGain;
         }
 
+        // Save clean dry mono BEFORE delay/reverb to drive the Jhatka "Bhum-Bhum" sub-punch cleanly
+        const float cleanDryMono = 0.5f * (inL + inR);
+
         float procL = inL;
         float procR = inR;
 
-        // 4. Transparent Vocal EQ & Compressor (NO De-Esser, NO Shine, NO Anti-Seeti -> 100% Original Voice!)
+        // 5. Light & Natural Vocal EQ + Compressor
         if (!globalBypass) {
             mVocalChain.processSample(procL, procR, procL, procR);
         }
 
-        // 5. Real Natural BOSS DD Echo + Revolving Left <-> Right (Zero extra bass coloration)
+        // 6. Clean BOSS DD Echo (180 Hz light repeats) + Same Smooth Ping-Pong
         mDualDelay.processSample(procL, procR, procL, procR);
 
-        // 6. Stereo Hall / Plate / Room Reverb
+        // 7. Stereo Hall / Plate / Room Reverb
         mReverb.processSample(procL, procR, procL, procR);
 
-        // 7. Live Speaker / Earphone Output Stage (Loud, Clear & Zero Clipping on Loud Recitation)
-        const float liveDrive = outGain * 1.52f;
+        // 8. Stage PA Subwoofer "Bhum-Bhum" Punch (ONLY on sudden loud jhatka words; zero bass on normal voice!)
+        if (!globalBypass && bhumAmount > 0.005f) {
+            const float subPunch = gStudio.stageBhum.process(cleanDryMono, bhumAmount);
+            procL += subPunch;
+            procR += subPunch;
+        }
+
+        // 9. Clean Speaker / Earphone Output Stage (Loud, Punchy & Zero Distortion on Loud Recitation)
+        const float liveDrive = outGain * 1.48f;
         float liveL = sanitizeSample(procL * liveDrive);
         float liveR = sanitizeSample(procR * liveDrive);
 
@@ -989,16 +1241,16 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
             output[i * outCh + 1] = liveR;
         }
 
-        // 8. Dedicated Studio Broadcast WAV Recording Maximizer
-        // Boosts quiet/normal voice + echo cleanly to full loud Naat Khwan level with ZERO clipping & ZERO silence noise
+        // 10. Dedicated Loud & Clean Studio WAV Recording Maximizer
         if (recordingNow) {
             const float monoSq = 0.5f * (liveL * liveL + liveR * liveR);
             gStudio.recRmsSq += recRmsCoeff * (monoSq - gStudio.recRmsSq);
             const float recRms = std::sqrt(std::max(gStudio.recRmsSq, 0.0f));
 
+            // Boosts active clean vocals/echo to full loud level; stays 1.0x in silence so noise never rises
             float desiredRecGain = 1.0f;
-            if (recRms > 0.015f) {
-                desiredRecGain = std::clamp(0.32f / recRms, 1.45f, 3.60f);
+            if (recRms > 0.018f) {
+                desiredRecGain = std::clamp(0.32f / recRms, 1.35f, 3.20f);
             }
             gStudio.recAgcGain += ((desiredRecGain < gStudio.recAgcGain) ? recAgcAtk : recAgcRel) * (desiredRecGain - gStudio.recAgcGain);
 
