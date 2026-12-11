@@ -65,7 +65,6 @@ import com.ddm.digitaldelaymax.presets.DdmMode
 import com.ddm.digitaldelaymax.presets.DdmPreset
 import com.ddm.digitaldelaymax.presets.PresetRepository
 import com.ddm.digitaldelaymax.presets.TapTempoManager
-import com.ddm.digitaldelaymax.presets.TempoDivision
 import kotlinx.coroutines.delay
 import java.io.File
 import java.io.FileInputStream
@@ -81,6 +80,13 @@ import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+// In-memory session holder:
+// - Minimizing / leaving app keeps exact live state while app stays in Recents.
+// - Swiping app away from Recents terminates process & resets cleanly to fresh BOSS DD-6 defaults.
+private object DdmProcessSession {
+    var liveState: DdmPreset? = null
+}
 
 class MainActivity : ComponentActivity() {
     private var keyEventDispatcher: ((Int, KeyEvent?) -> Boolean)? = null
@@ -125,11 +131,13 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         keyEventDispatcher = null
-        if (NativeAudioBridge.isRecording()) {
-            NativeAudioBridge.stopRecording()
-        }
-        if (NativeAudioBridge.isRunning()) {
-            NativeAudioBridge.stopEngine()
+        if (!isChangingConfigurations) {
+            if (NativeAudioBridge.isRecording()) {
+                NativeAudioBridge.stopRecording()
+            }
+            if (NativeAudioBridge.isRunning()) {
+                NativeAudioBridge.stopEngine()
+            }
         }
     }
 }
@@ -201,7 +209,7 @@ private data class UiStrings(
     val inputVol: String,
     val outputVol: String,
     val softBoost: String,
-    val swirlOrbit: String,
+    val pingPongSpread: String,
     val antiSeeti: String,
     val killEcho: String,
     val close: String,
@@ -239,7 +247,7 @@ private fun getUiStrings(lang: AppLang): UiStrings = when (lang) {
         inLabel = "IN", outLabel = "OUT", checkLabel = "CHECK", modeHeader = "9-MODE",
         echoLevel = "E. LEVEL", feedback = "FEEDBACK", time = "TIME",
         recordTitle = "RECORD", recordReady = "(WAV Studio)", recordActive = "REC",
-        pingPongTitle = "PING-PONG", onState = "(Orbit ON)", offState = "(OFF)",
+        pingPongTitle = "PING-PONG", onState = "(L ↔ R ON)", offState = "(OFF)",
         bypassTitle = "BYPASS", bypassOn = "(Echo OFF)", bypassOff = "(Hold=Kill)",
         holdTitle = "HOLD", holdOn = "(Loop ON)", holdOff = "(Echo Loop)",
         loopBtn = "LOOP", singleBtn = "SINGLE", dualBtn = "DUAL",
@@ -250,7 +258,7 @@ private fun getUiStrings(lang: AppLang): UiStrings = when (lang) {
         startMic = "START LIVE MIC", stopMic = "STOP LIVE MIC",
         inputVol = "Mic Input Volume", outputVol = "Master Output Volume",
         softBoost = "Soft-Voice Loud Boost (Auto-Leveler)",
-        swirlOrbit = "Owais Swirl Orbit Depth", antiSeeti = "Anti-Seeti (Feedback Guard)",
+        pingPongSpread = "Ping-Pong L ↔ R Separation", antiSeeti = "Anti-Seeti (Feedback Guard)",
         killEcho = "Kill Echo", close = "Close",
         recordingsTitle = "My Studio WAV Recordings",
         noRecordings = "No recordings yet. Tap RECORD on pedal.",
@@ -269,7 +277,7 @@ private fun getUiStrings(lang: AppLang): UiStrings = when (lang) {
         inLabel = "IN", outLabel = "OUT", checkLabel = "CHECK", modeHeader = "9-MODE",
         echoLevel = "ECHO LVL", feedback = "FEEDBACK", time = "TIME",
         recordTitle = "RECORD", recordReady = "(WAV Studio)", recordActive = "REC",
-        pingPongTitle = "PING-PONG", onState = "(Ghumta ON)", offState = "(Band)",
+        pingPongTitle = "PING-PONG", onState = "(L ↔ R ON)", offState = "(Band)",
         bypassTitle = "BYPASS", bypassOn = "(Echo Band)", bypassOff = "(Hold=Kill)",
         holdTitle = "HOLD", holdOn = "(Loop Chalu)", holdOff = "(Echo Loop)",
         loopBtn = "LOOP", singleBtn = "SINGLE", dualBtn = "DUAL",
@@ -280,7 +288,7 @@ private fun getUiStrings(lang: AppLang): UiStrings = when (lang) {
         startMic = "LIVE MIC CHALU KAREIN", stopMic = "LIVE MIC BAND KAREIN",
         inputVol = "Mic Input Volume", outputVol = "Master Output Volume",
         softBoost = "Dhimi Awaaz Loud Boost",
-        swirlOrbit = "Ghumta Echo (Swirl Orbit)", antiSeeti = "Anti-Seeti (Speaker Protection)",
+        pingPongSpread = "Ping-Pong L ↔ R Separation", antiSeeti = "Anti-Seeti (Speaker Protection)",
         killEcho = "Kill Echo", close = "Band",
         recordingsTitle = "Meri Studio WAV Recordings",
         noRecordings = "Abhi koi recording nahi hai. Pedal par RECORD dabayein.",
@@ -299,7 +307,7 @@ private fun getUiStrings(lang: AppLang): UiStrings = when (lang) {
         inLabel = "ان", outLabel = "آؤٹ", checkLabel = "چیک", modeHeader = "9-موڈ",
         echoLevel = "ایکو لیول", feedback = "فیڈبیک", time = "ٹائم",
         recordTitle = "ریکارڈ", recordReady = "(اسٹوڈیو WAV)", recordActive = "ریکارڈنگ",
-        pingPongTitle = "پنگ پونگ", onState = "(گھومتا آن)", offState = "(بند)",
+        pingPongTitle = "پنگ پونگ", onState = "(L ↔ R آن)", offState = "(بند)",
         bypassTitle = "بائی پاس", bypassOn = "(ایکو بند)", bypassOff = "(دبائیں=کل)",
         holdTitle = "ہولڈ", holdOn = "(لوپ آن)", holdOff = "(ایکو لوپ)",
         loopBtn = "لوپ", singleBtn = "سنگل", dualBtn = "ڈوئل",
@@ -310,7 +318,7 @@ private fun getUiStrings(lang: AppLang): UiStrings = when (lang) {
         startMic = "لائیو مائیک آن کریں", stopMic = "لائیو مائیک بند کریں",
         inputVol = "مائیک ان پٹ والیوم", outputVol = "ماسٹر آؤٹ پٹ والیوم",
         softBoost = "دھیمی آواز تیز اور صاف بوسٹ",
-        swirlOrbit = "گھومتا ایکو (Swirl Orbit)", antiSeeti = "اینٹی سیٹی (اسپیکر حفاظت)",
+        pingPongSpread = "پنگ پونگ L ↔ R الگ پن", antiSeeti = "اینٹی سیٹی (اسپیکر حفاظت)",
         killEcho = "کل ایکو", close = "بند کریں",
         recordingsTitle = "میری اسٹوڈیو WAV ریکارڈنگز",
         noRecordings = "ابھی کوئی ریکارڈنگ نہیں۔ پیڈل پر ریکارڈ دبائیں۔",
@@ -329,7 +337,7 @@ private fun getUiStrings(lang: AppLang): UiStrings = when (lang) {
         inLabel = "इन", outLabel = "आउट", checkLabel = "जाँच", modeHeader = "9-मोड",
         echoLevel = "इको लेवल", feedback = "फ़ीडबैक", time = "टाइम",
         recordTitle = "रिकॉर्ड", recordReady = "(स्टूडियो WAV)", recordActive = "रिकॉर्डिंग",
-        pingPongTitle = "पिंग-पोंग", onState = "(घूमता चालू)", offState = "(बंद)",
+        pingPongTitle = "पिंग-पोंग", onState = "(L ↔ R चालू)", offState = "(बंद)",
         bypassTitle = "बाईपास", bypassOn = "(इको बंद)", bypassOff = "(होल्ड=किल)",
         holdTitle = "होल्ड", holdOn = "(लूप चालू)", holdOff = "(इको लूप)",
         loopBtn = "लूप", singleBtn = "सिंगल", dualBtn = "ड्यूल",
@@ -340,7 +348,7 @@ private fun getUiStrings(lang: AppLang): UiStrings = when (lang) {
         startMic = "लाइव माइक चालू करें", stopMic = "लाइव माइक बंद करें",
         inputVol = "माइक इनपुट वॉल्यूम", outputVol = "मास्टर आउटपुट वॉल्यूम",
         softBoost = "धीमी आवाज़ लाउड और साफ़ बूस्ट",
-        swirlOrbit = "घूमता इको (Swirl Orbit)", antiSeeti = "एंटी-सीटी (स्पीकर प्रोटेक्शन)",
+        pingPongSpread = "पिंग-पोंग L ↔ R सेपरेशन", antiSeeti = "एंटी-सीटी (स्पीकर प्रोटेक्शन)",
         killEcho = "किल इको", close = "बंद करें",
         recordingsTitle = "मेरी स्टूडियो WAV रिकॉर्डिंग",
         noRecordings = "अभी कोई रिकॉर्डिंग नहीं है। पेडल पर रिकॉर्ड दबाएं।",
@@ -363,7 +371,7 @@ private fun modeDisplayName(mode: DdmMode, lang: AppLang): String = when (lang) 
     AppLang.HI -> mode.hindiName
 }
 
-// ==================== SAFE MATH & FILE HELPERS (ZERO NaN CRASH) ====================
+// ==================== SAFE MATH & FILE HELPERS ====================
 
 private fun safeFloat(v: Float, fallback: Float = 0f): Float = if (v.isFinite()) v else fallback
 
@@ -463,8 +471,10 @@ private class DdmUiController(
     private val requestMicPermission: () -> Unit
 ) {
     val uiPrefs = context.getSharedPreferences("ddm_ui_prefs", Context.MODE_PRIVATE)
+
+    // Restores in-RAM state if app stayed in Recents; starts fresh on BOSS DD-6 Classic after Recents swipe
     private val initialSession: DdmPreset =
-        PresetRepository.loadLastSession(context) ?: PresetRepository.factoryPresets.first()
+        DdmProcessSession.liveState ?: PresetRepository.factoryPresets.first()
 
     var appLang by mutableStateOf(AppLang.fromCode(uiPrefs.getString("app_lang", "hi")))
     var keepScreenOn by mutableStateOf(uiPrefs.getBoolean("keep_screen_on", false))
@@ -476,8 +486,8 @@ private class DdmUiController(
     )
 
     // Engine & Recording States
-    var isRunning by mutableStateOf(false)
-    var isRecording by mutableStateOf(false)
+    var isRunning by mutableStateOf(NativeAudioBridge.isRunning())
+    var isRecording by mutableStateOf(NativeAudioBridge.isRecording())
     var recordingDurationMs by mutableLongStateOf(0L)
     var activeRecordingFile by mutableStateOf<File?>(null)
     var micStatusNote by mutableStateOf<String?>(null)
@@ -487,17 +497,17 @@ private class DdmUiController(
     var burstFrames by mutableIntStateOf(192)
 
     // Master & Vocal Polish States
-    var inputGain by mutableFloatStateOf(safeFloat(initialSession.inputGain, 1.25f).coerceIn(0f, 3.0f))
+    var inputGain by mutableFloatStateOf(safeFloat(initialSession.inputGain, 1.20f).coerceIn(0f, 3.0f))
     var outputGain by mutableFloatStateOf(safeFloat(initialSession.outputGain, 1.15f).coerceIn(0f, 2.0f))
     var globalBypass by mutableStateOf(false)
     var controlsLocked by mutableStateOf(false)
 
-    var softVoiceBoost by mutableFloatStateOf(safeFloat(initialSession.softVoiceBoost, 0.55f).coerceIn(0f, 1f))
+    var softVoiceBoost by mutableFloatStateOf(safeFloat(initialSession.softVoiceBoost, 0.45f).coerceIn(0f, 1f))
     var noiseGateEnabled by mutableStateOf(initialSession.noiseGateEnabled)
     var noiseGateThreshDb by mutableFloatStateOf(safeFloat(initialSession.noiseGateThreshDb, -46f).coerceIn(-60f, -15f))
-    var deEsserAmount by mutableFloatStateOf(safeFloat(initialSession.deEsserAmount, 0.35f).coerceIn(0f, 1f))
+    var deEsserAmount by mutableFloatStateOf(safeFloat(initialSession.deEsserAmount, 0.30f).coerceIn(0f, 1f))
     var antiFeedbackEnabled by mutableStateOf(initialSession.antiFeedbackEnabled)
-    var vocalShine by mutableFloatStateOf(safeFloat(initialSession.vocalShine, 0.38f).coerceIn(0f, 1f))
+    var vocalShine by mutableFloatStateOf(safeFloat(initialSession.vocalShine, 0.35f).coerceIn(0f, 1f))
 
     // Live Meters & Tap Flash
     var inputPeak by mutableFloatStateOf(0f)
@@ -513,11 +523,9 @@ private class DdmUiController(
     var selectedInputDeviceId by mutableIntStateOf(0)
     var selectedOutputDeviceId by mutableIntStateOf(0)
 
-    // Tap Tempo A & B
+    // Tap Tempo A & B (Direct clean ms / BPM)
     val tapManagerA = TapTempoManager(minDelayMs = 20f, maxDelayMs = 3200f, defaultDelayMs = initialSession.delayATimeMs)
     var tapStateA by mutableStateOf(tapManagerA.state)
-    var baseTapMsA by mutableFloatStateOf(initialSession.delayATimeMs)
-    var tempoDivision by mutableIntStateOf(initialSession.tempoDivision)
 
     val tapManagerB = TapTempoManager(minDelayMs = 20f, maxDelayMs = 3200f, defaultDelayMs = initialSession.delayBTimeMs)
     var tapStateB by mutableStateOf(tapManagerB.state)
@@ -536,7 +544,7 @@ private class DdmUiController(
     var compReleaseMs by mutableFloatStateOf(initialSession.compReleaseMs)
     var compMakeupDb by mutableFloatStateOf(initialSession.compMakeupDb)
 
-    // Echo 1 (Delay A — Full 1.0f channel gain so E. LEVEL controls pure loudness without double cut)
+    // Echo 1 (Delay A — Full 1.0f channel gain so E. LEVEL gives authentic BOSS DD-6 loudness)
     var delayAEnabled by mutableStateOf(initialSession.delayAEnabled)
     var delayAMode by mutableIntStateOf(initialSession.delayAMode.coerceIn(0, 8))
     var delayATimeMs by mutableFloatStateOf(initialSession.delayATimeMs)
@@ -545,7 +553,7 @@ private class DdmUiController(
     var delayATone by mutableFloatStateOf(initialSession.delayATone)
     var delayAPan by mutableFloatStateOf(initialSession.delayAPan)
 
-    // Echo 2 (Delay B)
+    // Echo 2 (Delay B — Only active when DUAL is ON)
     var delayBEnabled by mutableStateOf(initialSession.delayBEnabled)
     var delayBMode by mutableIntStateOf(initialSession.delayBMode.coerceIn(0, 8))
     var delayBTimeMs by mutableFloatStateOf(initialSession.delayBTimeMs)
@@ -554,11 +562,11 @@ private class DdmUiController(
     var delayBTone by mutableFloatStateOf(initialSession.delayBTone)
     var delayBPan by mutableFloatStateOf(initialSession.delayBPan)
 
-    // Global Delay, Orbit, Hold
+    // Global Delay, Ping-Pong & Hold Loop
     var delayBypass by mutableStateOf(initialSession.delayBypass)
     var pingPong by mutableStateOf(initialSession.pingPong)
     var holdLoop by mutableStateOf(false)
-    var delayMasterMix by mutableFloatStateOf(safeFloat(initialSession.delayMasterMix, 0.55f).coerceIn(0f, 1f))
+    var delayMasterMix by mutableFloatStateOf(safeFloat(initialSession.delayMasterMix, 0.52f).coerceIn(0f, 1f))
     var delayLowCutHz by mutableFloatStateOf(20f)
     var delayHighCutHz by mutableFloatStateOf(19500f)
     var delayStereoWidth by mutableFloatStateOf(initialSession.delayStereoWidth)
@@ -600,7 +608,7 @@ private class DdmUiController(
     var lastDetectedKey by mutableStateOf("None")
     var footswitchVersion by mutableIntStateOf(0)
 
-    fun currentSessionSnapshot(name: String = "Last Session", id: String = activePresetId): DdmPreset = DdmPreset(
+    fun currentSessionSnapshot(name: String = "Live Session", id: String = activePresetId): DdmPreset = DdmPreset(
         id = id, name = name, isFactory = false,
         inputGain = inputGain, outputGain = outputGain,
         softVoiceBoost = softVoiceBoost, noiseGateEnabled = noiseGateEnabled,
@@ -616,7 +624,7 @@ private class DdmUiController(
         delayBFeedback = delayBFeedback, delayBMix = delayBMix, delayBTone = delayBTone, delayBPan = delayBPan,
         delayBypass = delayBypass, pingPong = pingPong, delayMasterMix = delayMasterMix,
         delayLowCutHz = 20f, delayHighCutHz = 19500f, delayStereoWidth = delayStereoWidth,
-        orbitDepth = orbitDepth, tempoDivision = tempoDivision,
+        orbitDepth = orbitDepth,
         reverbEnabled = reverbEnabled, reverbMode = reverbMode, reverbRoomSize = reverbRoomSize,
         reverbDamping = reverbDamping, reverbPreDelayMs = reverbPreDelayMs,
         reverbLowCutHz = reverbLowCutHz, reverbWidth = reverbWidth, reverbMix = reverbMix
@@ -773,7 +781,7 @@ private class DdmUiController(
     fun applyPreset(preset: DdmPreset) {
         activePresetId = preset.id
         holdLoop = false
-        inputGain = safeFloat(preset.inputGain, 1.25f).coerceIn(0f, 3.0f)
+        inputGain = safeFloat(preset.inputGain, 1.20f).coerceIn(0f, 3.0f)
         outputGain = safeFloat(preset.outputGain, 1.15f).coerceIn(0f, 2.0f)
         softVoiceBoost = preset.softVoiceBoost
         noiseGateEnabled = preset.noiseGateEnabled
@@ -798,7 +806,6 @@ private class DdmUiController(
         delayAEnabled = preset.delayAEnabled
         delayAMode = preset.delayAMode.coerceIn(0, 8)
         delayATimeMs = preset.delayATimeMs
-        baseTapMsA = preset.delayATimeMs
         delayAFeedback = preset.delayAFeedback
         delayAMix = 1.0f
         delayATone = preset.delayATone
@@ -819,7 +826,6 @@ private class DdmUiController(
         delayHighCutHz = 19500f
         delayStereoWidth = preset.delayStereoWidth
         orbitDepth = preset.orbitDepth
-        tempoDivision = preset.tempoDivision.coerceIn(0, 2)
 
         reverbEnabled = preset.reverbEnabled
         reverbMode = preset.reverbMode
@@ -835,21 +841,13 @@ private class DdmUiController(
         syncAllParametersToNative()
     }
 
-    fun applyTempoDivision(divIdx: Int) {
-        tempoDivision = divIdx.coerceIn(0, 2)
-        val newMs = (baseTapMsA * TempoDivision.fromIndex(tempoDivision).multiplier).coerceIn(20f, 3200f)
-        delayATimeMs = newMs
-        NativeAudioBridge.setDelayATimeMs(newMs)
-    }
-
     fun triggerTapTempoA() {
         if (controlsLocked) return
         tapBlinkTrigger++
-        val tappedQuarterMs = tapManagerA.registerTap()
+        val tappedMs = tapManagerA.registerTap()
         tapStateA = tapManagerA.state
-        if (tappedQuarterMs != null) {
-            baseTapMsA = tappedQuarterMs
-            val effectiveMs = (tappedQuarterMs * TempoDivision.fromIndex(tempoDivision).multiplier).coerceIn(20f, 3200f)
+        if (tappedMs != null) {
+            val effectiveMs = tappedMs.coerceIn(20f, 3200f)
             delayATimeMs = effectiveMs
             NativeAudioBridge.setDelayATimeMs(effectiveMs)
         }
@@ -923,7 +921,7 @@ fun DigitalDelayMaxApp(
 
     val s = remember(state.appLang) { getUiStrings(state.appLang) }
 
-    // Keep screen awake automatically whenever Live Mic is running (prevents 2-minute sleep kill)
+    // Keep screen awake automatically whenever Live Mic is running
     LaunchedEffect(state.keepScreenOn, state.isRunning) {
         onKeepScreenOnChanged(state.keepScreenOn || state.isRunning)
         state.uiPrefs.edit().putBoolean("keep_screen_on", state.keepScreenOn).apply()
@@ -952,7 +950,7 @@ fun DigitalDelayMaxApp(
         }
     }
 
-    // Auto-Save Last Session
+    // Keep live state in RAM only (stays exact when leaving app; refreshes fresh when removed from Recents)
     LaunchedEffect(
         state.inputGain, state.outputGain, state.softVoiceBoost, state.noiseGateEnabled, state.noiseGateThreshDb,
         state.deEsserAmount, state.antiFeedbackEnabled, state.vocalShine,
@@ -960,11 +958,10 @@ fun DigitalDelayMaxApp(
         state.compEnabled, state.compThresholdDb, state.compRatio, state.compMakeupDb,
         state.delayAMode, state.delayATimeMs, state.delayAFeedback, state.delayATone,
         state.delayBEnabled, state.delayBMode, state.delayBTimeMs, state.delayBFeedback, state.delayBMix,
-        state.pingPong, state.delayMasterMix, state.delayStereoWidth, state.orbitDepth, state.tempoDivision,
+        state.pingPong, state.delayMasterMix, state.delayStereoWidth, state.orbitDepth,
         state.reverbEnabled, state.reverbMode, state.reverbRoomSize, state.reverbPreDelayMs, state.reverbMix
     ) {
-        delay(500)
-        PresetRepository.saveLastSession(context, state.currentSessionSnapshot())
+        DdmProcessSession.liveState = state.currentSessionSnapshot()
     }
 
     // Cable Unplug Auto-Safety Mute
@@ -1119,7 +1116,7 @@ private fun PedalMainScreen(
             state = state,
             s = s,
             modifier = if (state.delayBEnabled) {
-                Modifier.fillMaxWidth().height(144.dp)
+                Modifier.fillMaxWidth().height(132.dp)
             } else {
                 Modifier.fillMaxWidth().weight(1f)
             }
@@ -1194,7 +1191,7 @@ private fun PedalTopFaceplate(state: DdmUiController, s: UiStrings) {
             }
         }
 
-        // Row 2: ECHO 1 — 4 Knobs (Direct Full-Loudness E. LEVEL + Rich 45-50 Feedback + 9-Mode Dial)
+        // Row 2: ECHO 1 — 4 Knobs (Authentic BOSS DD-6 E. LEVEL + Feedback + Time + 9-Mode Dial)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1236,7 +1233,6 @@ private fun PedalTopFaceplate(state: DdmUiController, s: UiStrings) {
                 onValueChange = { v ->
                     val newMs = normalizedToModeDelayMs(v, currentModeA)
                     state.delayATimeMs = newMs
-                    state.baseTapMsA = newMs
                     state.tapStateA = state.tapManagerA.setManualDelayMs(newMs.coerceIn(20f, 3200f))
                     NativeAudioBridge.setDelayATimeMs(newMs)
                 }
@@ -1258,7 +1254,7 @@ private fun PedalTopFaceplate(state: DdmUiController, s: UiStrings) {
             )
         }
 
-        // Row 3: DUAL ECHO 2ND ROW (4 Knobs + Chhota Tap Tempo)
+        // Row 3: DUAL ECHO 2ND ROW (Only visible when DUAL is active)
         if (state.delayBEnabled) {
             SimpleDivider()
             Row(
@@ -1354,7 +1350,7 @@ private fun PedalTopFaceplate(state: DdmUiController, s: UiStrings) {
             Text(
                 text = state.micStatusNote ?: when {
                     state.isRecording -> "● REC ${formatDurationMs(state.recordingDurationMs)} • 48kHz Stereo WAV"
-                    state.isRunning -> "LIVE • ${state.sampleRate} Hz • ${if (state.pingPong) "ORBIT" else "MONO"}"
+                    state.isRunning -> "LIVE • ${state.sampleRate} Hz • ${if (state.pingPong) "PING-PONG" else "STEREO"}"
                     else -> "Tap '${s.dockMic}' below to start Mic"
                 },
                 color = when {
@@ -1399,7 +1395,7 @@ private fun PedalMidControls(state: DdmUiController, s: UiStrings) {
         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
         verticalArrangement = Arrangement.spacedBy(if (state.delayBEnabled) 8.dp else 11.dp)
     ) {
-        // Row 1: RECORD (48kHz Stereo WAV) & PING-PONG (Swirl Orbit)
+        // Row 1: RECORD (48kHz Stereo WAV) & PING-PONG (Crisp L <-> R)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1457,7 +1453,7 @@ private fun PedalMidControls(state: DdmUiController, s: UiStrings) {
             }
         }
 
-        // Row 2: BYPASS (Short Tap = Smooth Tails, Long Press = Kill Echo) & HOLD LOOP
+        // Row 2: BYPASS (Tap = Smooth Tails, Hold = Kill Echo) & HOLD LOOP
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1653,11 +1649,11 @@ private fun PedalTapTempoPad(
             .clickable { state.triggerTapTempoA() },
         contentAlignment = Alignment.Center
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 text = "DDM",
                 color = Color(0xFF3A3F47),
-                fontSize = if (state.delayBEnabled) 36.sp else 46.sp,
+                fontSize = if (state.delayBEnabled) 36.sp else 48.sp,
                 fontWeight = FontWeight.Black,
                 letterSpacing = 3.sp
             )
@@ -1673,7 +1669,7 @@ private fun PedalTapTempoPad(
                     .clip(RoundedCornerShape(18.dp))
                     .background(Color(0xFF101215))
                     .border(1.dp, Color(0xFF2E333B), RoundedCornerShape(18.dp))
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                    .padding(horizontal = 16.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -1686,29 +1682,9 @@ private fun PedalTapTempoPad(
                     text = if (state.controlsLocked) "${s.tempoLocked} • ${state.tapStateA.bpm} BPM"
                     else "${s.tapTempo} • ${state.tapStateA.bpm} BPM (${safeRound(state.delayATimeMs, 390)}ms)",
                     color = Color(0xFFE5E7EB),
-                    fontSize = 12.sp,
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold
                 )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                TempoDivision.entries.forEach { div ->
-                    val selected = state.tempoDivision == div.index
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) DdmColors.brightBlue else Color(0xFF181B20))
-                            .border(1.dp, if (selected) DdmColors.cyanText else Color(0xFF343A44), RoundedCornerShape(10.dp))
-                            .clickable { state.applyTempoDivision(div.index) }
-                            .padding(horizontal = 10.dp, vertical = 3.dp)
-                    ) {
-                        Text(
-                            text = div.label,
-                            color = if (selected) Color.White else Color(0xFF9CA3AF),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-                }
             }
         }
     }
@@ -1907,9 +1883,9 @@ private fun RecordingsAndFileTab(
             }
         )
         ParameterSlider(
-            label = "Stereo Width (3D Spread): ${safeRound(state.delayStereoWidth * 100f)}%",
+            label = "Stereo Width (Normal Delay): ${safeRound(state.delayStereoWidth * 100f)}%",
             value = state.delayStereoWidth,
-            range = 0f..1.5f,
+            range = 0f..1.2f,
             accentColor = DdmColors.brightBlue,
             onValueChange = {
                 state.delayStereoWidth = it
@@ -2459,7 +2435,7 @@ private fun MicControlPopupSheet(state: DdmUiController, s: UiStrings) {
             ParameterSlider("${s.softBoost}: ${safeRound(state.softVoiceBoost * 100f)}%", state.softVoiceBoost, 0f..1f, DdmColors.amberGold) {
                 state.softVoiceBoost = it; NativeAudioBridge.setSoftVoiceBoost(it)
             }
-            ParameterSlider("${s.swirlOrbit}: ${safeRound(state.orbitDepth * 100f)}%", state.orbitDepth, 0f..1f, DdmColors.cyanText) {
+            ParameterSlider("${s.pingPongSpread}: ${safeRound(state.orbitDepth * 100f)}%", state.orbitDepth, 0f..1f, DdmColors.cyanText) {
                 state.orbitDepth = it; NativeAudioBridge.setOrbitDepth(it)
             }
             SettingsToggleRow(s.antiSeeti, state.antiFeedbackEnabled, Color(0xFFF87171)) {
@@ -2522,9 +2498,9 @@ private fun RenameAndBrandDialogs(state: DdmUiController, s: UiStrings) {
             text = {
                 Text(
                     text = "Engine: Ultra-Low Latency C++ Oboe DSP\n" +
-                        "Modes: 9-Mode Pro + Owais Swirl Orbit\n" +
-                        "Dual Echo: Independent 9-Mode 3D Layers\n" +
-                        "Recording: 48kHz Stereo WAV Studio\n" +
+                        "Modes: 9-Mode BOSS DD-6 + Crisp Ping-Pong\n" +
+                        "Dual Echo: Independent 9-Mode Stereo Layers\n" +
+                        "Recording: 48kHz Mastered Stereo WAV Studio\n" +
                         "Sample Rate: ${state.sampleRate} Hz | Burst: ${state.burstFrames} frames",
                     color = Color(0xFFE5E7EB),
                     fontSize = 13.sp
