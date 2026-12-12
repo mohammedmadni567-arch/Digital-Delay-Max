@@ -19,31 +19,73 @@ inline float sanitize(float x) {
     return x;
 }
 
-// Smooth pre-tank & post-tank silk low-pass filters:
-// Eliminates metallic "chhan-chhan" splash and live PA whistling resonances cleanly
-struct ReverbSilkFilter {
+// Clean 2nd-order peaking filter for sweetening reverb tail (removes boxy/nasal comb glare)
+struct ReverbToneBiquad {
+    float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f;
+    float a1 = 0.0f, a2 = 0.0f;
+    float z1 = 0.0f, z2 = 0.0f;
+
+    void reset() {
+        z1 = 0.0f;
+        z2 = 0.0f;
+    }
+
+    void setPeaking(float sampleRate, float freqHz, float q, float gainDb) {
+        const float sr = std::max(sampleRate, 8000.0f);
+        const float A = std::pow(10.0f, gainDb / 40.0f);
+        const float w0 = kTwoPi * std::clamp(freqHz, 60.0f, sr * 0.42f) / sr;
+        const float cosW = std::cos(w0);
+        const float alpha = std::sin(w0) / (2.0f * std::max(0.2f, q));
+
+        const float a0 = 1.0f + alpha / A;
+        b0 = (1.0f + alpha * A) / a0;
+        b1 = (-2.0f * cosW) / a0;
+        b2 = (1.0f - alpha * A) / a0;
+        a1 = (-2.0f * cosW) / a0;
+        a2 = (1.0f - alpha / A) / a0;
+    }
+
+    inline float process(float x) {
+        const float y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        return sanitize(y);
+    }
+};
+
+// Sweet, open, velvety reverb conditioning (no dull boxiness, no harsh metallic splash)
+struct ReverbSweetener {
     float inLpState = 0.0f;
-    float inLpCoeff = 0.45f;
+    float inLpCoeff = 0.72f;
 
     float outLpL = 0.0f;
     float outLpR = 0.0f;
-    float outLpCoeff = 0.42f;
+    float outLpCoeff = 0.65f;
+
+    // Gentle -2.2 dB dip at 2.6 kHz on wet tail eliminates ear-fatiguing metallic/nasal comb ring
+    ReverbToneBiquad sweetDipL;
+    ReverbToneBiquad sweetDipR;
 
     void prepare(float sampleRate) {
         const float sr = std::max(sampleRate, 8000.0f);
-        // Keep harsh >5 kHz mic hiss & sharp sibilance out of comb tank
-        inLpCoeff = 1.0f - std::exp(-kTwoPi * 5000.0f / sr);
-        outLpCoeff = 1.0f - std::exp(-kTwoPi * 4600.0f / sr);
+        // Open 9.5 kHz input sheen keeps vocal sweetness while keeping harsh ultrasonic hiss out
+        inLpCoeff = 1.0f - std::exp(-kTwoPi * 9500.0f / sr);
+        outLpCoeff = 1.0f - std::exp(-kTwoPi * 8200.0f / sr);
+
+        sweetDipL.reset();
+        sweetDipR.reset();
+        sweetDipL.setPeaking(sr, 2600.0f, 1.15f, -2.2f);
+        sweetDipR.setPeaking(sr, 2600.0f, 1.15f, -2.2f);
         reset();
     }
 
     void updateModeCutoff(float sampleRate, int32_t mode) {
         const float sr = std::max(sampleRate, 8000.0f);
-        float outHz = 4600.0f; // 0 = Hall (velvet warm)
+        float outHz = 8200.0f; // 0 = Hall (sweet, warm, open cathedral bloom)
         if (mode == 1) {
-            outHz = 5600.0f;   // 1 = Plate (smooth clear)
+            outHz = 9600.0f;   // 1 = Plate (silky studio shimmer)
         } else if (mode == 2) {
-            outHz = 4100.0f;   // 2 = Room (natural tight)
+            outHz = 6800.0f;   // 2 = Room (warm natural intimacy)
         }
         outLpCoeff = 1.0f - std::exp(-kTwoPi * outHz / sr);
     }
@@ -52,6 +94,8 @@ struct ReverbSilkFilter {
         inLpState = 0.0f;
         outLpL = 0.0f;
         outLpR = 0.0f;
+        sweetDipL.reset();
+        sweetDipR.reset();
     }
 
     inline float processInput(float x) {
@@ -60,6 +104,8 @@ struct ReverbSilkFilter {
     }
 
     inline void processOutput(float& l, float& r) {
+        l = sweetDipL.process(l);
+        r = sweetDipR.process(r);
         outLpL += outLpCoeff * (l - outLpL);
         outLpR += outLpCoeff * (r - outLpR);
         l = sanitize(outLpL);
@@ -67,7 +113,7 @@ struct ReverbSilkFilter {
     }
 };
 
-ReverbSilkFilter gRevSilk;
+ReverbSweetener gRevSweet;
 } // namespace
 
 void ReverbEngine::prepare(float sampleRate) {
@@ -93,11 +139,12 @@ void ReverbEngine::prepare(float sampleRate) {
     mPreDelayWriteIdx = 0;
 
     mSmoothCoeff = 1.0f - std::exp(-1.0f / (0.020f * mSampleRate));
-    const float safeLowCut = std::clamp(mParams.lowCutHz, 150.0f, 600.0f);
-    mLowCutCoeff = 1.0f - std::exp(-kTwoPi * safeLowCut / mSampleRate);
+    // 115 Hz floor keeps lush lower-mid warmth in hall tail while staying mud-free
+    const float warmLowCut = std::clamp(mParams.lowCutHz, 115.0f, 600.0f);
+    mLowCutCoeff = 1.0f - std::exp(-kTwoPi * warmLowCut / mSampleRate);
 
-    gRevSilk.prepare(mSampleRate);
-    gRevSilk.updateModeCutoff(mSampleRate, mParams.mode);
+    gRevSweet.prepare(mSampleRate);
+    gRevSweet.updateModeCutoff(mSampleRate, mParams.mode);
 
     mTargetPreDelaySamples = std::clamp(
         (mParams.preDelayMs / 1000.0f) * mSampleRate,
@@ -123,7 +170,7 @@ void ReverbEngine::clear() {
     }
     std::fill(mPreDelayBuf.begin(), mPreDelayBuf.end(), 0.0f);
     mLowCutState = 0.0f;
-    gRevSilk.reset();
+    gRevSweet.reset();
 }
 
 void ReverbEngine::setParams(const ReverbParams& params) {
@@ -140,10 +187,9 @@ void ReverbEngine::setParams(const ReverbParams& params) {
     mTargetPreDelaySamples = std::clamp((mParams.preDelayMs / 1000.0f) * mSampleRate, 0.0f, maxPreDelay);
     mTargetMix = mParams.enabled ? mParams.mix : 0.0f;
 
-    // Keep reverb tank clean above 150 Hz so mud never builds up behind close-up vocals
-    const float safeLowCut = std::max(mParams.lowCutHz, 150.0f);
-    mLowCutCoeff = 1.0f - std::exp(-kTwoPi * safeLowCut / mSampleRate);
-    gRevSilk.updateModeCutoff(mSampleRate, mParams.mode);
+    const float warmLowCut = std::max(mParams.lowCutHz, 115.0f);
+    mLowCutCoeff = 1.0f - std::exp(-kTwoPi * warmLowCut / mSampleRate);
+    gRevSweet.updateModeCutoff(mSampleRate, mParams.mode);
 }
 
 void ReverbEngine::processSample(float inL, float inR, float& outL, float& outR) {
@@ -163,12 +209,12 @@ void ReverbEngine::processSample(float inL, float inR, float& outL, float& outR)
         return;
     }
 
-    // Mono sum -> 150 Hz low-cut -> 5 kHz silk pre-filter (eliminates metallic splash & mud)
+    // Mono sum -> clean 115 Hz low-cut -> open 9.5 kHz silky pre-filter
     const float rawMono = sanitize(0.5f * (inL + inR));
     mLowCutState += mLowCutCoeff * (rawMono - mLowCutState);
-    const float cleanIn = gRevSilk.processInput(sanitize(rawMono - mLowCutState));
+    const float cleanIn = gRevSweet.processInput(sanitize(rawMono - mLowCutState));
 
-    // Pre-delay keeps the dry voice right up front before the hall tail blooms
+    // Pre-delay lets vocal articulation shine clearly before the lush hall tail blooms
     mPreDelayBuf[mPreDelayWriteIdx] = cleanIn;
     float readPos = static_cast<float>(mPreDelayWriteIdx) - mCurrentPreDelaySamples;
     while (readPos < 0.0f) readPos += static_cast<float>(preSize);
@@ -183,24 +229,23 @@ void ReverbEngine::processSample(float inL, float inR, float& outL, float& outR)
         mPreDelayWriteIdx = 0;
     }
 
-    // Feedback-safe silky studio voicing:
-    // Higher damping floor removes ringing "chhan-chhan" & prevents live PA whistling
-    float feedback = 0.70f + mParams.roomSize * 0.18f;
-    float damp1 = 0.34f + mParams.damping * 0.42f;
-    float tankGain = 0.019f;
+    // Lush, sweet studio Naat voicing (smooth silky decay without boxiness or metallic splash)
+    float feedback = 0.72f + mParams.roomSize * 0.19f;
+    float damp1 = 0.18f + mParams.damping * 0.36f;
+    float tankGain = 0.022f;
 
-    if (mParams.mode == 1) { // Plate
-        feedback = 0.66f + mParams.roomSize * 0.19f;
+    if (mParams.mode == 1) { // Plate (silky bright studio sheen)
+        feedback = 0.68f + mParams.roomSize * 0.20f;
+        damp1 = 0.12f + mParams.damping * 0.30f;
+        tankGain = 0.023f;
+    } else if (mParams.mode == 2) { // Room (warm intimate hall)
+        feedback = 0.56f + mParams.roomSize * 0.21f;
         damp1 = 0.26f + mParams.damping * 0.36f;
-        tankGain = 0.020f;
-    } else if (mParams.mode == 2) { // Room
-        feedback = 0.54f + mParams.roomSize * 0.20f;
-        damp1 = 0.42f + mParams.damping * 0.38f;
-        tankGain = 0.022f;
+        tankGain = 0.025f;
     }
 
-    feedback = std::clamp(feedback, 0.20f, 0.89f);
-    damp1 = std::clamp(damp1, 0.24f, 0.82f);
+    feedback = std::clamp(feedback, 0.20f, 0.91f);
+    damp1 = std::clamp(damp1, 0.10f, 0.72f);
     const float damp2 = 1.0f - damp1;
 
     const float feed = preDelayed * tankGain;
@@ -217,18 +262,18 @@ void ReverbEngine::processSample(float inL, float inR, float& outL, float& outR)
         wetR = mAllpassR[i].process(wetR);
     }
 
-    // Final velvet smoothing on reverb tail
-    gRevSilk.processOutput(wetL, wetR);
+    // Sweet velvet EQ + silky top-end polish
+    gRevSweet.processOutput(wetL, wetR);
 
-    // Controlled stereo width (stays natural & solid even on mono PA speakers)
-    const float safeWidth = std::clamp(mParams.width, 0.0f, 1.15f);
+    // Rich stereo spread that also folds down cleanly to mono speakers
+    const float safeWidth = std::clamp(mParams.width, 0.0f, 1.25f);
     const float mid = 0.5f * (wetL + wetR);
     const float side = 0.5f * (wetL - wetR) * safeWidth;
     wetL = sanitize(mid + side);
     wetR = sanitize(mid - side);
 
-    // Balanced wet blend: keeps dry voice 100% close-up & forward
-    const float wetScale = mCurrentMix * 0.85f;
+    // Cohesive, sweet studio blend
+    const float wetScale = mCurrentMix * 0.95f;
     outL = sanitize(inL + wetL * wetScale);
     outR = sanitize(inR + wetR * wetScale);
 }
