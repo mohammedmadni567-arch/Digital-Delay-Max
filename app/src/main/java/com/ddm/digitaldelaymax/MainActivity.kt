@@ -213,7 +213,6 @@ private data class UiStrings(
     val outputVol: String,
     val softBoost: String,
     val pingPongSpread: String,
-    val bhumPunchTitle: String,
     val killEcho: String,
     val close: String,
     val recordingsTitle: String,
@@ -264,7 +263,6 @@ private fun getUiStrings(lang: AppLang): UiStrings = when (lang) {
         inputVol = "Mic Input Volume", outputVol = "Master Output Volume",
         softBoost = "Soft-Voice Loud Boost",
         pingPongSpread = "Ping-Pong L ↔ R Separation",
-        bhumPunchTitle = "Stage Bass Punch (Bhum-Bhum)",
         killEcho = "Kill Echo", close = "Close",
         recordingsTitle = "My Studio WAV Recordings",
         noRecordings = "No recordings yet. Tap RECORD on pedal.",
@@ -297,7 +295,6 @@ private fun getUiStrings(lang: AppLang): UiStrings = when (lang) {
         inputVol = "Mic Input Volume", outputVol = "Master Output Volume",
         softBoost = "Dhimi Awaaz Loud Boost",
         pingPongSpread = "Ping-Pong L ↔ R Separation",
-        bhumPunchTitle = "Stage Bass Punch (Bhum-Bhum)",
         killEcho = "Kill Echo", close = "Band",
         recordingsTitle = "Meri Studio WAV Recordings",
         noRecordings = "Abhi koi recording nahi hai. Pedal par RECORD dabayein.",
@@ -330,7 +327,6 @@ private fun getUiStrings(lang: AppLang): UiStrings = when (lang) {
         inputVol = "مائیک ان پٹ والیوم", outputVol = "ماسٹر آؤٹ پٹ والیوم",
         softBoost = "دھیمی آواز تیز بوسٹ",
         pingPongSpread = "پنگ پونگ L ↔ R الگ پن",
-        bhumPunchTitle = "اسٹیج بیس پنچ (بھم-بھم)",
         killEcho = "کل ایکو", close = "بند کریں",
         recordingsTitle = "میری اسٹوڈیو WAV ریکارڈنگز",
         noRecordings = "ابھی کوئی ریکارڈنگ نہیں۔ پیڈل پر ریکارڈ دبائیں۔",
@@ -363,7 +359,6 @@ private fun getUiStrings(lang: AppLang): UiStrings = when (lang) {
         inputVol = "माइक इनपुट वॉल्यूम", outputVol = "मास्टर आउटपुट वॉल्यूम",
         softBoost = "धीमी आवाज़ लाउड बूस्ट",
         pingPongSpread = "पिंग-पोंग L ↔ R सेपरेशन",
-        bhumPunchTitle = "स्टेज बेस पंच (भुम-भुम)",
         killEcho = "किल इको", close = "बंद करें",
         recordingsTitle = "मेरी स्टूडियो WAV रिकॉर्डिंग",
         noRecordings = "अभी कोई रिकॉर्डिंग नहीं है। पेडल पर रिकॉर्ड दबाएं।",
@@ -521,14 +516,6 @@ private class DdmUiController(
     var controlsLocked by mutableStateOf(false)
 
     var softVoiceBoost by mutableFloatStateOf(safeFloat(initialSession.softVoiceBoost, 0.45f).coerceIn(0f, 1f))
-    // Stage PA Subwoofer "Bhum-Bhum" Punch (only fires on sudden loud jhatka words)
-    var stageBhumPunch by mutableFloatStateOf(
-        if (DdmProcessSession.liveState != null) {
-            safeFloat(initialSession.vocalShine, 0.45f).coerceIn(0f, 1f)
-        } else {
-            0.45f
-        }
-    )
 
     // Live Meters & Tap Flash
     var inputPeak by mutableFloatStateOf(0f)
@@ -640,7 +627,7 @@ private class DdmUiController(
         inputGain = inputGain, outputGain = outputGain,
         softVoiceBoost = softVoiceBoost, noiseGateEnabled = isTk600MicMode,
         noiseGateThreshDb = -46f, deEsserAmount = 0f,
-        antiFeedbackEnabled = false, vocalShine = stageBhumPunch,
+        antiFeedbackEnabled = false, vocalShine = 0f,
         eqEnabled = eqEnabled, eqLowGainDb = eqLowGainDb, eqMidFreqHz = eqMidFreqHz,
         eqMidGainDb = eqMidGainDb, eqHighGainDb = eqHighGainDb,
         compEnabled = compEnabled, compThresholdDb = compThresholdDb, compRatio = compRatio,
@@ -668,8 +655,7 @@ private class DdmUiController(
         NativeAudioBridge.setNoiseGateThreshold(-46f)
         NativeAudioBridge.setDeEsserAmount(0f)
         NativeAudioBridge.setAntiFeedbackEnabled(false)
-        // Native mapping: vocalShine -> Stage PA Subwoofer "Bhum-Bhum" Punch
-        NativeAudioBridge.setVocalShine(stageBhumPunch)
+        NativeAudioBridge.setVocalShine(0f)
 
         NativeAudioBridge.setEqEnabled(eqEnabled)
         NativeAudioBridge.setEqLowGain(eqLowGainDb)
@@ -976,7 +962,7 @@ fun DigitalDelayMaxApp(
 
     // Keep live state in RAM only (stays exact when leaving app; refreshes fresh when removed from Recents)
     LaunchedEffect(
-        state.inputGain, state.outputGain, state.softVoiceBoost, state.isTk600MicMode, state.stageBhumPunch,
+        state.inputGain, state.outputGain, state.softVoiceBoost, state.isTk600MicMode,
         state.eqEnabled, state.eqLowGainDb, state.eqMidFreqHz, state.eqMidGainDb, state.eqHighGainDb,
         state.compEnabled, state.compThresholdDb, state.compRatio, state.compMakeupDb,
         state.delayAMode, state.delayATimeMs, state.delayAFeedback, state.delayATone,
@@ -2145,7 +2131,7 @@ private fun PresetsTab(state: DdmUiController, s: UiStrings) {
     }
 }
 
-// ==================== TAB 4: CLEAN EQ + STAGE BHUM-BHUM + COMP + REVERB ====================
+// ==================== TAB 4: CLEAN EQ + COMP + REVERB ====================
 
 @Composable
 private fun EqAndReverbTab(state: DdmUiController, s: UiStrings) {
@@ -2172,19 +2158,6 @@ private fun EqAndReverbTab(state: DdmUiController, s: UiStrings) {
         }
         ParameterSlider("High / Air (7.5 kHz): ${String.format(Locale.US, "%.1f", state.eqHighGainDb)} dB", state.eqHighGainDb, -12f..12f, DdmColors.ledGreen) {
             state.eqHighGainDb = it; NativeAudioBridge.setEqHighGain(it)
-        }
-
-        SimpleDivider()
-
-        // Stage PA Subwoofer "Bhum-Bhum" Punch (ONLY on sudden loud jhatka words, zero bass on normal voice)
-        ParameterSlider(
-            label = "${s.bhumPunchTitle}: ${safeRound(state.stageBhumPunch * 100f)}%",
-            value = state.stageBhumPunch,
-            range = 0f..1f,
-            accentColor = DdmColors.amberGold
-        ) {
-            state.stageBhumPunch = it
-            NativeAudioBridge.setVocalShine(it)
         }
 
         SimpleDivider()
@@ -2535,9 +2508,6 @@ private fun MicControlPopupSheet(state: DdmUiController, s: UiStrings) {
             ParameterSlider("${s.softBoost}: ${safeRound(state.softVoiceBoost * 100f)}%", state.softVoiceBoost, 0f..1f, DdmColors.amberGold) {
                 state.softVoiceBoost = it; NativeAudioBridge.setSoftVoiceBoost(it)
             }
-            ParameterSlider("${s.bhumPunchTitle}: ${safeRound(state.stageBhumPunch * 100f)}%", state.stageBhumPunch, 0f..1f, DdmColors.amberGold) {
-                state.stageBhumPunch = it; NativeAudioBridge.setVocalShine(it)
-            }
             ParameterSlider("${s.pingPongSpread}: ${safeRound(state.orbitDepth * 100f)}%", state.orbitDepth, 0f..1f, DdmColors.cyanText) {
                 state.orbitDepth = it; NativeAudioBridge.setOrbitDepth(it)
             }
@@ -2599,8 +2569,8 @@ private fun RenameAndBrandDialogs(state: DdmUiController, s: UiStrings) {
                 Text(
                     text = "Engine: Ultra-Low Latency C++ Oboe DSP\n" +
                         "Mic Mode: ${if (state.isTk600MicMode) "JTS TK-600 Dynamic" else "Mobile Mic"}\n" +
+                        "Signal Path: 100% Pure Linear Hardware Audio\n" +
                         "Modes: 9-Mode BOSS DD-6 + Revolving Ping-Pong\n" +
-                        "Stage Punch: Transient Sub-Bass Bhum-Bhum\n" +
                         "Recording: 48kHz Mastered Stereo WAV Studio\n" +
                         "Sample Rate: ${state.sampleRate} Hz | Burst: ${state.burstFrames} frames",
                     color = Color(0xFFE5E7EB),
