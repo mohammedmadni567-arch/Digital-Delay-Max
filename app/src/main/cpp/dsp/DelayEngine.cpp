@@ -15,18 +15,18 @@ inline float sanitize(float x) {
     return x;
 }
 
-// Transparent unity ceiling inside feedback loop (zero harsh buzz or runaway ringing)
+// Gentle velvet ceiling inside feedback loop: smooths repeat peaks without harsh edge or runaway whistle
 inline float cleanFeedbackGuard(float x) {
     x = sanitize(x);
     const float ax = std::fabs(x);
-    if (ax <= 0.86f) return x;
-    const float excess = ax - 0.86f;
-    const float out = 0.86f + 0.12f * std::tanh(excess * 4.5f);
+    if (ax <= 0.80f) return x;
+    const float excess = ax - 0.80f;
+    const float out = 0.80f + 0.14f * std::tanh(excess * 4.2f);
     return (x >= 0.0f) ? out : -out;
 }
 
 // Clean 2nd-order peaking EQ applied strictly OUTSIDE the feedback loop
-// Keeps every repeated word crisp & intelligible with zero resonance buildup
+// Keeps repeats gently smooth, intelligible, and completely whistle-safe
 struct DelayToneBiquad {
     float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f;
     float a1 = 0.0f, a2 = 0.0f;
@@ -60,34 +60,59 @@ struct DelayToneBiquad {
     }
 };
 
-struct DelayWetClarity {
+struct DelaySmoothPolish {
     DelayToneBiquad boxCleanL, boxCleanR;
-    DelayToneBiquad wordCrispL, wordCrispR;
+    DelayToneBiquad sweetWordL, sweetWordR;
+    DelayToneBiquad antiWhistleL, antiWhistleR;
+
+    float silkLpL = 0.0f;
+    float silkLpR = 0.0f;
+    float silkCoeff = 0.55f;
 
     void prepare(float sampleRate) {
         const float sr = std::max(sampleRate, 8000.0f);
         boxCleanL.reset(); boxCleanR.reset();
-        wordCrispL.reset(); wordCrispR.reset();
+        sweetWordL.reset(); sweetWordR.reset();
+        antiWhistleL.reset(); antiWhistleR.reset();
 
-        // Clears boxy clutter on repeats so echoed Naat words stay crystal clear & distinct
-        boxCleanL.setPeaking(sr, 420.0f, 1.05f, -1.4f);
-        boxCleanR.setPeaking(sr, 420.0f, 1.05f, -1.4f);
-        wordCrispL.setPeaking(sr, 3100.0f, 0.95f, 1.8f);
-        wordCrispR.setPeaking(sr, 3100.0f, 0.95f, 1.8f);
+        // Removes boxy clutter so every repeated word stays clean behind the fuller voice
+        boxCleanL.setPeaking(sr, 420.0f, 1.10f, -1.2f);
+        boxCleanR.setPeaking(sr, 420.0f, 1.10f, -1.2f);
+
+        // Gentle clarity safely below the speaker whistle zone (keeps feedback understandable & sweet)
+        sweetWordL.setPeaking(sr, 2300.0f, 0.95f, 0.8f);
+        sweetWordR.setPeaking(sr, 2300.0f, 0.95f, 0.8f);
+
+        // Anti-whistle smoothness dip at 3.9 kHz prevents live speaker howling on longer repeats
+        antiWhistleL.setPeaking(sr, 3900.0f, 1.40f, -1.4f);
+        antiWhistleR.setPeaking(sr, 3900.0f, 1.40f, -1.4f);
+
+        // Touch of silk smoothing at 5.8 kHz (softens harsh top edge without muffling repeats)
+        silkCoeff = 1.0f - std::exp(-kTwoPi * 5800.0f / sr);
+        silkLpL = 0.0f;
+        silkLpR = 0.0f;
     }
 
     void reset() {
         boxCleanL.reset(); boxCleanR.reset();
-        wordCrispL.reset(); wordCrispR.reset();
+        sweetWordL.reset(); sweetWordR.reset();
+        antiWhistleL.reset(); antiWhistleR.reset();
+        silkLpL = 0.0f;
+        silkLpR = 0.0f;
     }
 
     inline void process(float& l, float& r) {
-        l = wordCrispL.process(boxCleanL.process(l));
-        r = wordCrispR.process(boxCleanR.process(r));
+        l = antiWhistleL.process(sweetWordL.process(boxCleanL.process(l)));
+        r = antiWhistleR.process(sweetWordR.process(boxCleanR.process(r)));
+
+        silkLpL += silkCoeff * (l - silkLpL);
+        silkLpR += silkCoeff * (r - silkLpR);
+        l = sanitize(silkLpL);
+        r = sanitize(silkLpR);
     }
 };
 
-DelayWetClarity gDelayClarity;
+DelaySmoothPolish gDelayPolish;
 } // namespace
 
 void DualDelayEngine::prepare(float sampleRate) {
@@ -103,11 +128,11 @@ void DualDelayEngine::prepare(float sampleRate) {
     // 40ms click-free equal-power crossfade when turning TIME knob
     mCrossfadeInc = 1.0f / std::max(1.0f, 0.040f * mSampleRate);
 
-    // Crisp 210 Hz low-cut on repeats ONLY:
-    // Keeps feedback super clean and understandable behind the fuller lead vocal
-    mFbHpCoeff = 1.0f - std::exp(-kTwoPi * 210.0f / mSampleRate);
+    // Balanced 185 Hz low-cut on repeats ONLY:
+    // Keeps feedback warm & smooth while preventing heavy bass buildup behind the lead vocal
+    mFbHpCoeff = 1.0f - std::exp(-kTwoPi * 185.0f / mSampleRate);
 
-    gDelayClarity.prepare(mSampleRate);
+    gDelayPolish.prepare(mSampleRate);
 
     const float initSamplesA = std::clamp(
         (mParamsA.delayTimeMs / 1000.0f) * mSampleRate,
@@ -179,7 +204,7 @@ void DualDelayEngine::clear() {
     mDuckGainA = 1.0f;
     mDuckGainB = 1.0f;
 
-    gDelayClarity.reset();
+    gDelayPolish.reset();
 }
 
 void DualDelayEngine::setDelayAParams(const DelayChannelParams& params) {
@@ -273,40 +298,40 @@ float DualDelayEngine::readHermite(const std::vector<float>& buffer, float delay
 
 float DualDelayEngine::computeFeedbackToneCoeff(float tone, int mode) const {
     const float t = std::clamp(tone, 0.0f, 1.0f);
-    // Crisp, intelligible BOSS DD digital repeat band (~6.6k - 9.2kHz):
-    // Keeps echoed words razor clear while stopping >9.5 kHz hiss accumulation
-    float cutoffHz = 6600.0f + t * 2600.0f;
+    // Gently smoothed musical repeat band (~4.8k - 7.0kHz):
+    // Slightly rounder & sweeter on each bounce while keeping every word clear & hiss-free
+    float cutoffHz = 4800.0f + t * 2200.0f;
 
     switch (mode) {
         case 4: // ANLG — Warm analog decay
-            cutoffHz = 2500.0f + t * 1800.0f;
+            cutoffHz = 2300.0f + t * 1500.0f;
             break;
         case 5: // TAPE — Warm Space Echo tape decay
-            cutoffHz = 3300.0f + t * 2200.0f;
+            cutoffHz = 2900.0f + t * 1900.0f;
             break;
-        case 6: // MOD — Clean modulated stereo shimmer
-            cutoffHz = 6400.0f + t * 2600.0f;
+        case 6: // MOD — Smooth modulated stereo shimmer
+            cutoffHz = 4800.0f + t * 2100.0f;
             break;
-        case 7: // WARM — Smooth Naat Mehfil warmth
-            cutoffHz = 4500.0f + t * 2400.0f;
+        case 7: // WARM — Melodious Naat Mehfil warmth
+            cutoffHz = 3800.0f + t * 1900.0f;
             break;
-        case 8: // DUCK — Crisp studio auto-ducking
-            cutoffHz = 7000.0f + t * 2400.0f;
+        case 8: // DUCK — Smooth studio auto-ducking
+            cutoffHz = 5200.0f + t * 2000.0f;
             break;
         default:
             break;
     }
 
-    cutoffHz = std::clamp(cutoffHz, 1400.0f, mSampleRate * 0.42f);
+    cutoffHz = std::clamp(cutoffHz, 1400.0f, mSampleRate * 0.40f);
     return 1.0f - std::exp(-kTwoPi * cutoffHz / mSampleRate);
 }
 
 float DualDelayEngine::shapeWajdFeedback(float rawFb) const {
-    // Musical, clearly audible step-down repeat curve (smooth decay, zero sudden howling)
+    // Musical, clearly audible step-down repeat curve (whistle-safe ceiling at 0.84)
     const float x = std::clamp(rawFb, 0.0f, 0.96f);
     if (x <= 0.002f) return 0.0f;
-    const float shaped = 0.87f * std::pow(x, 0.63f);
-    return std::clamp(shaped, 0.0f, 0.86f);
+    const float shaped = 0.85f * std::pow(x, 0.64f);
+    return std::clamp(shaped, 0.0f, 0.84f);
 }
 
 float DualDelayEngine::softSaturateFeedback(float x, int mode) const {
@@ -327,7 +352,7 @@ void DualDelayEngine::processSample(float inL, float inR, float& outL, float& ou
     const float orbitDepth = mOrbitDepthSmoother.process();
 
     // Gentle stereo chorus ONLY used in MOD (mode 6)
-    mModPhase += (kTwoPi * 0.56f) / mSampleRate;
+    mModPhase += (kTwoPi * 0.54f) / mSampleRate;
     if (mModPhase >= kTwoPi) mModPhase -= kTwoPi;
 
     // Auto-Ducking envelope (ONLY active in Mode 8 = DUCK; 100% static in modes 0-7)
@@ -352,13 +377,13 @@ void DualDelayEngine::processSample(float inL, float inR, float& outL, float& ou
     const float monoIn = 0.5f * (inL + inR);
     const float writeInputScale = mHoldLoop ? 0.0f : sendGate;
 
-    // True discrete Ping-Pong separation controlled by Ping-Pong L <-> R Separation slider:
-    // 100% slider -> pure hard L -> R -> L -> R bounce (never collapses to mono!)
+    // Crisp discrete Ping-Pong separation controlled by Ping-Pong L <-> R Separation slider:
+    // 100% slider -> pure hard L -> R -> L -> R stereo bounce (never collapses to mono!)
     const float ppCrossBleed = 0.34f * (1.0f - std::pow(std::clamp(orbitDepth, 0.0f, 1.0f), 0.70f));
     const float ppKeepGain = 1.0f - ppCrossBleed;
 
     // =========================================================================
-    // ECHO 1 (DELAY A) — Crystal-Clear Repeats + Crisp Alternating L -> R Ping-Pong
+    // ECHO 1 (DELAY A) — Gently Smoothed Clear Repeats + Crisp L -> R Ping-Pong
     // =========================================================================
     if (!mIsCrossfadingA && std::fabs(mPendingDelaySamplesA - mCurrentDelaySamplesA) > 1.0f) {
         mNextDelaySamplesA = mPendingDelaySamplesA;
@@ -369,7 +394,7 @@ void DualDelayEngine::processSample(float inL, float inR, float& outL, float& ou
     float modOffsetAL = 0.0f;
     float modOffsetAR = 0.0f;
     if (mParamsA.mode == 6) {
-        const float depthSamples = 0.00090f * mSampleRate;
+        const float depthSamples = 0.00085f * mSampleRate;
         modOffsetAL = std::sin(mModPhase) * depthSamples;
         modOffsetAR = std::cos(mModPhase) * depthSamples;
     }
@@ -400,18 +425,18 @@ void DualDelayEngine::processSample(float inL, float inR, float& outL, float& ou
         tapAR = readHermite(mBufferAR, mCurrentDelaySamplesA + modOffsetAR);
     }
 
-    // Clean repeat conditioning: hiss-free HF tone + 210 Hz clean low-cut
+    // Smooth repeat conditioning: whistle-safe HF roll-off + 185 Hz clean low-cut
     const float fbLpCoeffA = computeFeedbackToneCoeff(mParamsA.tone, mParamsA.mode);
     mFbLpStateAL += fbLpCoeffA * (tapAL - mFbLpStateAL);
     mFbLpStateAR += fbLpCoeffA * (tapAR - mFbLpStateAR);
 
     mFbHpStateAL += mFbHpCoeff * (mFbLpStateAL - mFbHpStateAL);
     mFbHpStateAR += mFbHpCoeff * (mFbLpStateAR - mFbHpStateAR);
-    const float crispRepeatAL = sanitize(mFbLpStateAL - mFbHpStateAL);
-    const float crispRepeatAR = sanitize(mFbLpStateAR - mFbHpStateAR);
+    const float smoothRepeatAL = sanitize(mFbLpStateAL - mFbHpStateAL);
+    const float smoothRepeatAR = sanitize(mFbLpStateAR - mFbHpStateAR);
 
-    const float cleanFbAL = softSaturateFeedback(crispRepeatAL, mParamsA.mode);
-    const float cleanFbAR = softSaturateFeedback(crispRepeatAR, mParamsA.mode);
+    const float cleanFbAL = softSaturateFeedback(smoothRepeatAL, mParamsA.mode);
+    const float cleanFbAR = softSaturateFeedback(smoothRepeatAR, mParamsA.mode);
 
     const float rawFbA = mFeedbackASmoother.process();
     const float fbGainA = mHoldLoop ? 0.985f : shapeWajdFeedback(rawFbA);
@@ -431,11 +456,10 @@ void DualDelayEngine::processSample(float inL, float inR, float& outL, float& ou
     mBufferAL[mWriteIndex] = std::isfinite(writeAL) ? std::clamp(writeAL, -1.6f, 1.6f) : 0.0f;
     mBufferAR[mWriteIndex] = std::isfinite(writeAR) ? std::clamp(writeAR, -1.6f, 1.6f) : 0.0f;
 
-    float wetAL = crispRepeatAL;
-    float wetAR = crispRepeatAR;
+    float wetAL = smoothRepeatAL;
+    float wetAR = smoothRepeatAR;
 
     if (mPingPong) {
-        // Pure discrete Left <-> Right separation (never smears into mono!)
         const float sepL = wetAL * ppKeepGain + wetAR * ppCrossBleed;
         const float sepR = wetAR * ppKeepGain + wetAL * ppCrossBleed;
         wetAL = sepL;
@@ -466,7 +490,7 @@ void DualDelayEngine::processSample(float inL, float inR, float& outL, float& ou
         float modOffsetBL = 0.0f;
         float modOffsetBR = 0.0f;
         if (mParamsB.mode == 6) {
-            const float depthSamples = 0.00100f * mSampleRate;
+            const float depthSamples = 0.00095f * mSampleRate;
             modOffsetBL = std::cos(mModPhase * 1.07f) * depthSamples;
             modOffsetBR = -std::sin(mModPhase * 1.07f) * depthSamples;
         }
@@ -503,11 +527,11 @@ void DualDelayEngine::processSample(float inL, float inR, float& outL, float& ou
 
         mFbHpStateBL += mFbHpCoeff * (mFbLpStateBL - mFbHpStateBL);
         mFbHpStateBR += mFbHpCoeff * (mFbLpStateBR - mFbHpStateBR);
-        const float crispRepeatBL = sanitize(mFbLpStateBL - mFbHpStateBL);
-        const float crispRepeatBR = sanitize(mFbLpStateBR - mFbHpStateBR);
+        const float smoothRepeatBL = sanitize(mFbLpStateBL - mFbHpStateBL);
+        const float smoothRepeatBR = sanitize(mFbLpStateBR - mFbHpStateBR);
 
-        const float cleanFbBL = softSaturateFeedback(crispRepeatBL, mParamsB.mode);
-        const float cleanFbBR = softSaturateFeedback(crispRepeatBR, mParamsB.mode);
+        const float cleanFbBL = softSaturateFeedback(smoothRepeatBL, mParamsB.mode);
+        const float cleanFbBR = softSaturateFeedback(smoothRepeatBR, mParamsB.mode);
 
         const float rawFbB = mFeedbackBSmoother.process();
         const float fbGainB = mHoldLoop ? 0.985f : shapeWajdFeedback(rawFbB);
@@ -527,8 +551,8 @@ void DualDelayEngine::processSample(float inL, float inR, float& outL, float& ou
         mBufferBL[mWriteIndex] = std::isfinite(writeBL) ? std::clamp(writeBL, -1.6f, 1.6f) : 0.0f;
         mBufferBR[mWriteIndex] = std::isfinite(writeBR) ? std::clamp(writeBR, -1.6f, 1.6f) : 0.0f;
 
-        wetBL = crispRepeatBL;
-        wetBR = crispRepeatBR;
+        wetBL = smoothRepeatBL;
+        wetBR = smoothRepeatBR;
 
         if (mPingPong) {
             const float sepBL = wetBL * ppKeepGain + wetBR * ppCrossBleed;
@@ -552,8 +576,8 @@ void DualDelayEngine::processSample(float inL, float inR, float& outL, float& ou
     float totalWetL = wetAL + wetBL;
     float totalWetR = wetAR + wetBR;
 
-    // Polish combined wet output so echoed words stay intelligible & clean
-    gDelayClarity.process(totalWetL, totalWetR);
+    // Gentle velvet smoothing + anti-whistle polish strictly outside the feedback loop
+    gDelayPolish.process(totalWetL, totalWetR);
 
     if (!mPingPong) {
         const float mid = 0.5f * (totalWetL + totalWetR);
@@ -562,8 +586,8 @@ void DualDelayEngine::processSample(float inL, float inR, float& outL, float& ou
         totalWetR = mid - side;
     }
 
-    // Authentic BOSS DD-6 E. LEVEL loudness
-    const float wetLevel = (masterMix <= 0.001f) ? 0.0f : (std::pow(masterMix, 0.72f) * 1.42f);
+    // Balanced BOSS DD-6 E. LEVEL loudness (clear repeats, feedback-safe on live speakers)
+    const float wetLevel = (masterMix <= 0.001f) ? 0.0f : (std::pow(masterMix, 0.74f) * 1.32f);
     outL = sanitize(inL + totalWetL * wetLevel);
     outR = sanitize(inR + totalWetR * wetLevel);
 }
