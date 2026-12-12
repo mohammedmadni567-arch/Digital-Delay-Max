@@ -22,7 +22,7 @@ inline float sanitize(float x) {
     return x;
 }
 
-// Clean 2nd-order Biquad Filter for live mixer reverb tone shaping
+// Clean 2nd-order Biquad Filter for sweet, anti-whistle velvet reverb shaping
 struct ReverbBiquad {
     float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f;
     float a1 = 0.0f, a2 = 0.0f;
@@ -153,7 +153,7 @@ struct ModulatedTankLine {
 
         const float raw = buf[i0] * (1.0f - frac) + buf[i1] * frac;
 
-        // Smooth air damping + per-line 45 Hz DC guard
+        // Smooth velvet air damping + per-line 45 Hz DC guard
         dampState += dampCoeff * (raw - dampState);
         dcState += dcCoeff * (dampState - dcState);
         return sanitize(dampState - dcState);
@@ -167,19 +167,19 @@ struct ModulatedTankLine {
     }
 };
 
-// Pro Live-Mixer Modulated Hall/Plate Reverb (Dynacord / Lexicon Inspired):
-// - 4-stage input diffusion eliminates flutter & "chhang-chhang" on sustained notes
-// - 8-channel unitary Householder FDN with subtle pitch-stable modulation -> silky smooth decay
-// - Crisp, slightly sharp glass-clear vocal halo (3.8 kHz polish, 1.35 kHz honk dip, hiss-safe top-end)
-struct LiveMixerReverbCore {
+// Sweet, Velvety, Whistle-Safe Modulated Hall/Plate Reverb:
+// - 4-stage input diffusion kills flutter & "chhang-chhang" on sustained melodies
+// - 8-channel unitary Householder FDN with gentle modulation -> silky, melodious decay
+// - Warm 230 Hz velvet cushion + 3.85 kHz anti-whistle dip + smooth hiss-free top-end
+struct SweetVelvetReverbCore {
     static constexpr int kNumDiff = 4;
     static constexpr int kNumLines = 8;
 
     InputDiffuser diff[kNumDiff];
     ModulatedTankLine lines[kNumLines];
 
-    ReverbBiquad sharpGlossL, sharpGlossR;
-    ReverbBiquad honkCleanL, honkCleanR;
+    ReverbBiquad velvetWarmL, velvetWarmR;
+    ReverbBiquad antiWhistleL, antiWhistleR;
     ReverbBiquad topSilkL, topSilkR;
 
     float sampleRate = 48000.0f;
@@ -198,30 +198,30 @@ struct LiveMixerReverbCore {
             diff[i].resize(static_cast<int>(std::round(kDiffLengths48k[i] * scale)), kDiffGains[i]);
         }
 
-        // Mutually prime FDN tank lengths + subtle slow LFOs (completely pitch-stable, zero metallic ring)
+        // Mutually prime FDN tank lengths + subtle slow LFOs (pitch-stable, zero metallic ring)
         constexpr int kLineLengths48k[kNumLines] = {
             1123, 1307, 1511, 1733, 1979, 2237, 2503, 2797
         };
         constexpr float kLfoRatesHz[kNumLines] = {
-            0.37f, 0.43f, 0.51f, 0.59f, 0.67f, 0.73f, 0.41f, 0.53f
+            0.35f, 0.41f, 0.49f, 0.57f, 0.63f, 0.71f, 0.39f, 0.51f
         };
         constexpr float kLfoDepths48k[kNumLines] = {
-            5.0f, 6.2f, 5.5f, 7.0f, 6.4f, 7.8f, 5.8f, 6.8f
+            5.0f, 6.2f, 5.5f, 7.0f, 6.4f, 7.6f, 5.8f, 6.8f
         };
         for (int i = 0; i < kNumLines; ++i) {
             const float phase = (kTwoPi * static_cast<float>(i)) / static_cast<float>(kNumLines);
             lines[i].prepare(sampleRate, kLineLengths48k[i], kLfoRatesHz[i], kLfoDepths48k[i], phase);
         }
 
-        sharpGlossL.reset(); sharpGlossR.reset();
-        honkCleanL.reset(); honkCleanR.reset();
+        velvetWarmL.reset(); velvetWarmR.reset();
+        antiWhistleL.reset(); antiWhistleR.reset();
         topSilkL.reset(); topSilkR.reset();
 
-        // Live mixer glossy sharpness (+1.6 dB @ 3.8 kHz) & hollow-honk cleanup (-1.2 dB @ 1.35 kHz)
-        sharpGlossL.setPeaking(sampleRate, 3800.0f, 0.95f, 1.6f);
-        sharpGlossR.setPeaking(sampleRate, 3800.0f, 0.95f, 1.6f);
-        honkCleanL.setPeaking(sampleRate, 1350.0f, 1.10f, -1.2f);
-        honkCleanR.setPeaking(sampleRate, 1350.0f, 1.10f, -1.2f);
+        // Warm velvet sweetness (+1.2 dB @ 230 Hz) + anti-whistle smoothness (-1.8 dB @ 3.85 kHz)
+        velvetWarmL.setPeaking(sampleRate, 230.0f, 0.80f, 1.2f);
+        velvetWarmR.setPeaking(sampleRate, 230.0f, 0.80f, 1.2f);
+        antiWhistleL.setPeaking(sampleRate, 3850.0f, 1.20f, -1.8f);
+        antiWhistleR.setPeaking(sampleRate, 3850.0f, 1.20f, -1.8f);
 
         lastMode = -1;
         updateMode(initialMode);
@@ -231,11 +231,11 @@ struct LiveMixerReverbCore {
         if (mode == lastMode) return;
         lastMode = mode;
 
-        float topHz = 8800.0f; // 0 = Hall (crisp, sharp, glass-clear live Naat hall)
+        float topHz = 6200.0f; // 0 = Hall (velvety, sweet, zero hiss/whistle)
         if (mode == 1) {
-            topHz = 9800.0f;   // 1 = Plate (extra bright studio vocal shimmer)
+            topHz = 7200.0f;   // 1 = Plate (smooth studio sheen)
         } else if (mode == 2) {
-            topHz = 7500.0f;   // 2 = Room (natural clear acoustic space)
+            topHz = 5400.0f;   // 2 = Room (warm intimate hall)
         }
         topSilkL.setLowPass(sampleRate, topHz, 0.7071f);
         topSilkR.setLowPass(sampleRate, topHz, 0.7071f);
@@ -244,8 +244,8 @@ struct LiveMixerReverbCore {
     void clear() {
         for (int i = 0; i < kNumDiff; ++i) diff[i].clear();
         for (int i = 0; i < kNumLines; ++i) lines[i].clear();
-        sharpGlossL.reset(); sharpGlossR.reset();
-        honkCleanL.reset(); honkCleanR.reset();
+        velvetWarmL.reset(); velvetWarmR.reset();
+        antiWhistleL.reset(); antiWhistleR.reset();
         topSilkL.reset(); topSilkR.reset();
     }
 
@@ -256,19 +256,19 @@ struct LiveMixerReverbCore {
             diffused = diff[i].process(diffused);
         }
 
-        // 2. Mode-calibrated feedback & air-damping cutoff
-        float feedback = 0.64f + roomSize * 0.25f;
-        float dampHz = 9200.0f - damping * 5600.0f;
-        if (mode == 1) { // Plate (tight, glossy, sharp clarity)
-            feedback = 0.60f + roomSize * 0.26f;
-            dampHz = 10600.0f - damping * 5400.0f;
-        } else if (mode == 2) { // Room (intimate, clear)
-            feedback = 0.48f + roomSize * 0.26f;
-            dampHz = 7800.0f - damping * 4600.0f;
+        // 2. Mode-calibrated feedback & warm velvet air damping (whistle-safe & sweet)
+        float feedback = 0.64f + roomSize * 0.24f;
+        float dampHz = 6800.0f - damping * 4200.0f;
+        if (mode == 1) { // Plate (silky smooth shimmer)
+            feedback = 0.60f + roomSize * 0.25f;
+            dampHz = 7800.0f - damping * 4200.0f;
+        } else if (mode == 2) { // Room (warm intimate space)
+            feedback = 0.48f + roomSize * 0.25f;
+            dampHz = 5800.0f - damping * 3600.0f;
         }
 
-        feedback = std::clamp(feedback, 0.25f, 0.89f);
-        dampHz = std::clamp(dampHz, 2200.0f, sampleRate * 0.40f);
+        feedback = std::clamp(feedback, 0.25f, 0.88f);
+        dampHz = std::clamp(dampHz, 1800.0f, sampleRate * 0.36f);
         const float dampCoeff = 1.0f - std::exp(-kTwoPi * dampHz / sampleRate);
 
         // 3. Read all 8 modulated FDN lines
@@ -289,19 +289,19 @@ struct LiveMixerReverbCore {
             lines[i].write(fb);
         }
 
-        // 5. Decorrelated wide stereo output taps + Live Mixer Crisp Gloss EQ
+        // 5. Decorrelated wide stereo output taps + Sweet Anti-Whistle Velvet EQ
         float outL = (y[0] - y[2] + y[4] - y[6]) * 0.42f;
         float outR = (y[1] - y[3] + y[5] - y[7]) * 0.42f;
 
-        outL = topSilkL.process(honkCleanL.process(sharpGlossL.process(outL)));
-        outR = topSilkR.process(honkCleanR.process(sharpGlossR.process(outR)));
+        outL = topSilkL.process(antiWhistleL.process(velvetWarmL.process(outL)));
+        outR = topSilkR.process(antiWhistleR.process(velvetWarmR.process(outR)));
 
         wetL = sanitize(outL);
         wetR = sanitize(outR);
     }
 };
 
-LiveMixerReverbCore gMixerRev;
+SweetVelvetReverbCore gMixerRev;
 } // namespace
 
 void ReverbEngine::prepare(float sampleRate) {
@@ -326,8 +326,8 @@ void ReverbEngine::prepare(float sampleRate) {
     mPreDelayWriteIdx = 0;
 
     mSmoothCoeff = 1.0f - std::exp(-1.0f / (0.020f * mSampleRate));
-    // Clean 150 Hz low-cut keeps the bolder dry vocal clear & prevents hall muddiness
-    const float cleanLowCut = std::clamp(mParams.lowCutHz, 150.0f, 600.0f);
+    // Clean 130 Hz low-cut keeps the heavier dry vocal clear while keeping the hall warm & lush
+    const float cleanLowCut = std::clamp(mParams.lowCutHz, 130.0f, 600.0f);
     mLowCutCoeff = 1.0f - std::exp(-kTwoPi * cleanLowCut / mSampleRate);
 
     gMixerRev.prepare(mSampleRate, mParams.mode);
@@ -373,7 +373,7 @@ void ReverbEngine::setParams(const ReverbParams& params) {
     mTargetPreDelaySamples = std::clamp((mParams.preDelayMs / 1000.0f) * mSampleRate, 0.0f, maxPreDelay);
     mTargetMix = mParams.enabled ? mParams.mix : 0.0f;
 
-    const float cleanLowCut = std::max(mParams.lowCutHz, 150.0f);
+    const float cleanLowCut = std::max(mParams.lowCutHz, 130.0f);
     mLowCutCoeff = 1.0f - std::exp(-kTwoPi * cleanLowCut / mSampleRate);
     gMixerRev.updateMode(mParams.mode);
 }
@@ -395,12 +395,12 @@ void ReverbEngine::processSample(float inL, float inR, float& outL, float& outR)
         return;
     }
 
-    // Mono sum -> clean 150 Hz low-cut
+    // Mono sum -> clean 130 Hz low-cut
     const float rawMono = sanitize(0.5f * (inL + inR));
     mLowCutState += mLowCutCoeff * (rawMono - mLowCutState);
     const float cleanIn = sanitize(rawMono - mLowCutState);
 
-    // Pre-delay keeps the bold, sharp dry voice crystal clear right in front
+    // Pre-delay lets the lead vocal shine clearly right in front before the sweet hall blooms
     mPreDelayBuf[mPreDelayWriteIdx] = cleanIn;
     float readPos = static_cast<float>(mPreDelayWriteIdx) - mCurrentPreDelaySamples;
     while (readPos < 0.0f) readPos += static_cast<float>(preSize);
@@ -415,19 +415,19 @@ void ReverbEngine::processSample(float inL, float inR, float& outL, float& outR)
         mPreDelayWriteIdx = 0;
     }
 
-    // Process through 8-Channel Modulated Live-Mixer Hall/Plate Reverb
+    // Process through 8-Channel Sweet Velvet Modulated Reverb
     float wetL = 0.0f;
     float wetR = 0.0f;
     gMixerRev.process(preDelayed, mParams.mode, mParams.roomSize, mParams.damping, wetL, wetR);
 
-    // Rich stereo spread that also stays solid & clean on mono speakers
-    const float safeWidth = std::clamp(mParams.width, 0.0f, 1.30f);
+    // Lush stereo spread that also stays solid & clean on mono speakers
+    const float safeWidth = std::clamp(mParams.width, 0.0f, 1.25f);
     const float mid = 0.5f * (wetL + wetR);
     const float side = 0.5f * (wetL - wetR) * safeWidth;
     wetL = sanitize(mid + side);
     wetR = sanitize(mid - side);
 
-    const float wetScale = mCurrentMix * 0.92f;
+    const float wetScale = mCurrentMix * 0.88f;
     outL = sanitize(inL + wetL * wetScale);
     outR = sanitize(inR + wetR * wetScale);
 }
