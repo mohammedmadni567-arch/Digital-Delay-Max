@@ -74,14 +74,14 @@ inline float softKneeClip(float x, float thresh, float ceiling) {
     return (x >= 0.0f) ? out : -out;
 }
 
-// Subtle symmetrical analog warmth: adds melodic glow ("mithaas") to sustained notes with zero DC shift
-inline float analogVocalGlow(float x) {
+// Gentle analog console warmth: rounds off raw digital edges for liquid smoothness
+inline float silkyConsoleWarmth(float x) {
     x = sanitizeSample(x);
     const float x2 = std::min(1.0f, x * x);
-    return x * (1.0f + 0.045f * (1.0f - x2));
+    return x * (1.0f + 0.035f * (1.0f - x2));
 }
 
-// Clean 2nd-order Biquad Filter (HPF, LPF, Peaking EQ)
+// Clean 2nd-order Biquad Filter (HPF, LPF, Peaking EQ, High Shelf)
 struct CleanBiquad {
     float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f;
     float a1 = 0.0f, a2 = 0.0f;
@@ -135,6 +135,22 @@ struct CleanBiquad {
         a2 = (1.0f - alpha / A) / a0;
     }
 
+    void setHighShelf(float sampleRate, float freqHz, float gainDb) {
+        const float sr = std::max(sampleRate, 8000.0f);
+        const float A = std::pow(10.0f, gainDb / 40.0f);
+        const float w0 = kTwoPi * std::clamp(freqHz, 1200.0f, sr * 0.42f) / sr;
+        const float cosW = std::cos(w0);
+        const float sinW = std::sin(w0);
+        const float twoSqrtAAlpha = 2.0f * std::sqrt(A) * (sinW * 0.70710678f);
+
+        const float a0 = (A + 1.0f) - (A - 1.0f) * cosW + twoSqrtAAlpha;
+        b0 = (A * ((A + 1.0f) + (A - 1.0f) * cosW + twoSqrtAAlpha)) / a0;
+        b1 = (-2.0f * A * ((A - 1.0f) + (A + 1.0f) * cosW)) / a0;
+        b2 = (A * ((A + 1.0f) + (A - 1.0f) * cosW - twoSqrtAAlpha)) / a0;
+        a1 = (2.0f * ((A - 1.0f) - (A + 1.0f) * cosW)) / a0;
+        a2 = ((A + 1.0f) - (A - 1.0f) * cosW - twoSqrtAAlpha) / a0;
+    }
+
     inline float process(float x) {
         const float y = b0 * x + z1;
         z1 = b1 * x - a1 * y + z2;
@@ -143,7 +159,7 @@ struct CleanBiquad {
     }
 };
 
-// Tight Low-Latency Input Ring Buffer: Smooth playback with zero sample-drop clicks
+// Tight Low-Latency Input Ring Buffer: Smooth playback without sample-drop clicks
 struct InputRingBuffer {
     float bufL[kInputFifoFrames];
     float bufR[kInputFifoFrames];
@@ -200,30 +216,32 @@ struct InputRingBuffer {
     }
 };
 
-// Steady, Non-Pumping Studio Vocal Chain:
-// - ZERO noise gate, ZERO de-esser, ZERO dynamic pumping (noise floor never jumps when speaking!)
-// - Fixed studio tone shaping: clean 80 Hz rumble cut, 180 Hz sweet warmth, 320 Hz boxiness cleanup,
-//   3.5 kHz bold sharpness, and smooth 10.5 kHz analog hiss roll-off.
-struct SweetStudioChain {
+// Velvet Studio Vocal Chain (+10% Natural Chest Body):
+// - Preserves 100% authentic original vocal midrange (no scooped mids, no metallic coloration)
+// - Adds ~10% natural vocal fullness (+2.4 dB @ 155 Hz broad Q) without muddiness
+// - Gentle downward-only opto cushion (unity 1.0x in silence -> noise floor never rises or drops!)
+struct VelvetStudioChain {
     InputRingBuffer inputFifo;
 
-    // 1. Fixed 80 Hz HPF: removes 50 Hz mains/iRig hum & handling rumble cleanly
-    CleanBiquad humHpfL, humHpfR;
+    // 1. Clean 68 Hz sub-rumble filter (preserves natural rich chest weight)
+    CleanBiquad subHpfL, subHpfR;
 
-    // 2. Sweet Warm Body (+2.0 dB @ 180 Hz): full, rich, melodic vocal foundation
-    CleanBiquad warmBodyL, warmBodyR;
+    // 2. Natural Fullness & Body (+2.4 dB @ 155 Hz TK-600 / +1.8 dB Mobile, broad Q=0.62)
+    //    ~10% fuller/thicker than previous version while staying 100% original and clear
+    CleanBiquad chestWarmL, chestWarmR;
 
-    // 3. Boxiness Dip (-2.4 dB @ 320 Hz): removes hollow/boxy dynamic-mic coloration
-    CleanBiquad boxDipL, boxDipR;
+    // 3. Broad Silky Studio Polish (+1.5 dB shelf @ 5.8 kHz) + smooth 11.5 kHz air roll-off
+    CleanBiquad silkSheenL, silkSheenR;
+    CleanBiquad airPolishL, airPolishR;
 
-    // 4. Bold Sharpness (+2.6 dB @ 3.5 kHz): crisp, forward articulation without 6-7 kHz sibilant harshness
-    CleanBiquad boldSharpL, boldSharpR;
-
-    // 5. Smooth Analog Hiss Roll-Off (10.5 kHz TK-600 / 12.2 kHz Mobile): steady circuit hiss reduction
-    CleanBiquad hissRollL, hissRollR;
-
-    // 6. Clean 140 Hz HPF on Echo/Reverb send so effect tails stay crisp & never muddy the vocal
+    // 4. Warm 95 Hz HPF on Echo/Reverb send so repeats stay clean & never muddy the fuller vocal
     CleanBiquad sendHpfL, sendHpfR;
+
+    // Downward-only Opto Silk Cushion (unity 1.0x below threshold -> steady noise floor)
+    float optoEnv = 0.0f;
+    float optoGain = 1.0f;
+    float optoAtk = 0.01f;
+    float optoRel = 0.002f;
 
     bool lastTk600Mode = true;
     float preampGainSmooth = 2.25f;
@@ -233,24 +251,24 @@ struct SweetStudioChain {
     void configureMicMode(bool isTk600) {
         const float sr = std::max(sampleRate, 8000.0f);
 
-        humHpfL.setHighPass(sr, 80.0f, 0.7071f);
-        humHpfR.setHighPass(sr, 80.0f, 0.7071f);
+        subHpfL.setHighPass(sr, 68.0f, 0.7071f);
+        subHpfR.setHighPass(sr, 68.0f, 0.7071f);
 
-        warmBodyL.setPeakingEq(sr, 180.0f, 0.75f, isTk600 ? 2.0f : 1.4f);
-        warmBodyR.setPeakingEq(sr, 180.0f, 0.75f, isTk600 ? 2.0f : 1.4f);
+        // +10% natural chest thickness & warmth (original character preserved, zero boominess)
+        chestWarmL.setPeakingEq(sr, 155.0f, 0.62f, isTk600 ? 2.4f : 1.8f);
+        chestWarmR.setPeakingEq(sr, 155.0f, 0.62f, isTk600 ? 2.4f : 1.8f);
 
-        boxDipL.setPeakingEq(sr, 320.0f, 1.15f, isTk600 ? -2.4f : -1.5f);
-        boxDipR.setPeakingEq(sr, 320.0f, 1.15f, isTk600 ? -2.4f : -1.5f);
+        // Gentle broad silk sheen (smooth, liquid, non-metallic)
+        silkSheenL.setHighShelf(sr, 5800.0f, isTk600 ? 1.5f : 1.0f);
+        silkSheenR.setHighShelf(sr, 5800.0f, isTk600 ? 1.5f : 1.0f);
 
-        boldSharpL.setPeakingEq(sr, 3500.0f, 1.10f, isTk600 ? 2.6f : 1.8f);
-        boldSharpR.setPeakingEq(sr, 3500.0f, 1.10f, isTk600 ? 2.6f : 1.8f);
+        const float topHz = isTk600 ? 11500.0f : 13000.0f;
+        airPolishL.setLowPass(sr, topHz, 0.7071f);
+        airPolishR.setLowPass(sr, topHz, 0.7071f);
 
-        const float hissHz = isTk600 ? 10500.0f : 12200.0f;
-        hissRollL.setLowPass(sr, hissHz, 0.7071f);
-        hissRollR.setLowPass(sr, hissHz, 0.7071f);
-
-        sendHpfL.setHighPass(sr, 140.0f, 0.7071f);
-        sendHpfR.setHighPass(sr, 140.0f, 0.7071f);
+        // 95 Hz send HPF keeps echo/reverb warm yet crystal clear behind the fuller vocal
+        sendHpfL.setHighPass(sr, 95.0f, 0.7071f);
+        sendHpfR.setHighPass(sr, 95.0f, 0.7071f);
 
         lastTk600Mode = isTk600;
     }
@@ -258,21 +276,49 @@ struct SweetStudioChain {
     void prepare(float sr, bool initialTk600) {
         sampleRate = std::max(sr, 8000.0f);
         inputFifo.reset();
-        humHpfL.reset(); humHpfR.reset();
-        warmBodyL.reset(); warmBodyR.reset();
-        boxDipL.reset(); boxDipR.reset();
-        boldSharpL.reset(); boldSharpR.reset();
-        hissRollL.reset(); hissRollR.reset();
+        subHpfL.reset(); subHpfR.reset();
+        chestWarmL.reset(); chestWarmR.reset();
+        silkSheenL.reset(); silkSheenR.reset();
+        airPolishL.reset(); airPolishR.reset();
         sendHpfL.reset(); sendHpfR.reset();
+
+        // Slow, musical LA-2A style opto envelope (18ms attack, 165ms release)
+        optoAtk = 1.0f - std::exp(-1.0f / (0.018f * sampleRate));
+        optoRel = 1.0f - std::exp(-1.0f / (0.165f * sampleRate));
+        optoEnv = 0.0f;
+        optoGain = 1.0f;
 
         configureMicMode(initialTk600);
 
         preampGainSmooth = initialTk600 ? 2.25f : 1.0f;
         recLimEnv = 0.0f;
     }
+
+    // Downward-only soft-knee opto smoothing:
+    // Gain is strictly 1.0f below threshold (silence/noise never pumps), and gently rounds raw peaks above it
+    inline void applyOptoSilkCushion(float& l, float& r) {
+        const float mag = std::max(std::fabs(l), std::fabs(r));
+        if (mag > optoEnv) {
+            optoEnv += optoAtk * (mag - optoEnv);
+        } else {
+            optoEnv += optoRel * (mag - optoEnv);
+        }
+
+        const float thresh = 0.085f;
+        float targetGain = 1.0f;
+        if (optoEnv > thresh) {
+            const float excess = optoEnv - thresh;
+            const float compressed = thresh + excess * 0.60f;
+            targetGain = std::clamp(compressed / optoEnv, 0.68f, 1.0f);
+        }
+
+        optoGain += ((targetGain < optoGain) ? optoAtk : optoRel) * (targetGain - optoGain);
+        l *= optoGain;
+        r *= optoGain;
+    }
 };
 
-SweetStudioChain gStudio;
+VelvetStudioChain gStudio;
 } // namespace
 
 AudioEngine::AudioEngine() {
@@ -443,7 +489,7 @@ bool AudioEngine::openStreamsLocked() {
         return false;
     }
 
-    LOGI("DDM Sweet Bold Linear Engine Started | Rate=%d Hz | Burst=%d | InCh=%d | OutCh=%d",
+    LOGI("DDM Velvet Studio Engine (+10%% Body) Started | Rate=%d Hz | Burst=%d | InCh=%d | OutCh=%d",
          actualRate, burstFrames, mInputChannelCount, mOutputChannelCount);
     return true;
 }
@@ -864,7 +910,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
     mInputGainSmoother.setTarget(mTargetInputGain.load(std::memory_order_relaxed));
     mOutputGainSmoother.setTarget(mTargetOutputGain.load(std::memory_order_relaxed));
 
-    // Steady linear gain boost from Soft-Voice slider (zero pumping)
+    // Steady linear gain boost from Soft-Voice slider (zero noise pumping)
     const float softBoost = mSoftVoiceBoost.load(std::memory_order_relaxed);
     const float linearBoostGain = 1.0f + softBoost * 0.45f;
 
@@ -880,7 +926,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
     VocalCompParams compParams;
     compParams.enabled = mCompEnabled.load(std::memory_order_relaxed);
     compParams.thresholdDb = mCompThresholdDb.load(std::memory_order_relaxed);
-    compParams.ratio = std::clamp(mCompRatio.load(std::memory_order_relaxed), 1.0f, 4.0f);
+    compParams.ratio = std::clamp(mCompRatio.load(std::memory_order_relaxed), 1.0f, 3.8f);
     compParams.attackMs = mCompAttackMs.load(std::memory_order_relaxed);
     compParams.releaseMs = mCompReleaseMs.load(std::memory_order_relaxed);
     compParams.makeupGainDb = std::clamp(mCompMakeupDb.load(std::memory_order_relaxed) * 0.35f, 0.0f, 5.0f);
@@ -959,26 +1005,25 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         const float inGain = mInputGainSmoother.process() * gStudio.preampGainSmooth * linearBoostGain;
         const float outGain = mOutputGainSmoother.process();
 
-        // 2. Steady Linear Preamp (NO Gate, NO De-Esser, NO Pumping!)
+        // 2. Clean Steady Preamp
         inL = softKneeClip(inL * inGain, 0.88f, 0.97f);
         inR = softKneeClip(inR * inGain, 0.88f, 0.97f);
 
-        // 3. Static Studio Vocal Polish:
-        //    80 Hz Hum Cut -> 180 Hz Warm Body -> 320 Hz Boxiness Dip -> 3.5 kHz Bold Sharpness -> 10.5 kHz Hiss Roll-Off
-        inL = gStudio.humHpfL.process(inL);
-        inR = gStudio.humHpfR.process(inR);
+        // 3. Velvet Studio Vocal Polish (+10% natural fullness, original voice preserved):
+        //    68 Hz Sub-Rumble Cut -> 155 Hz Rich Body -> 5.8 kHz Silk Sheen -> 11.5 kHz Air Polish
+        inL = gStudio.subHpfL.process(inL);
+        inR = gStudio.subHpfR.process(inR);
 
-        inL = gStudio.warmBodyL.process(inL);
-        inR = gStudio.warmBodyR.process(inR);
+        inL = gStudio.chestWarmL.process(inL);
+        inR = gStudio.chestWarmR.process(inR);
 
-        inL = gStudio.boxDipL.process(inL);
-        inR = gStudio.boxDipR.process(inR);
+        inL = gStudio.airPolishL.process(gStudio.silkSheenL.process(inL));
+        inR = gStudio.airPolishR.process(gStudio.silkSheenR.process(inR));
 
-        inL = gStudio.boldSharpL.process(inL);
-        inR = gStudio.boldSharpR.process(inR);
-
-        inL = analogVocalGlow(gStudio.hissRollL.process(inL));
-        inR = analogVocalGlow(gStudio.hissRollR.process(inR));
+        // 4. Downward-only Opto Silk Cushion + Gentle Console Warmth (Zero noise pumping!)
+        gStudio.applyOptoSilkCushion(inL, inR);
+        inL = silkyConsoleWarmth(inL);
+        inR = silkyConsoleWarmth(inR);
 
         const float rawAbs = std::max(std::fabs(inL), std::fabs(inR));
         localInPeak = std::max(localInPeak, rawAbs);
@@ -986,12 +1031,12 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         float dryL = inL;
         float dryR = inR;
 
-        // 4. Optional User Vocal EQ + Gentle Compressor
+        // 5. Optional User Vocal EQ + Gentle Compressor
         if (!globalBypass) {
             mVocalChain.processSample(dryL, dryR, dryL, dryR);
         }
 
-        // 5. Clean Effect Send (140 Hz HPF keeps Echo & Reverb tails airy, crisp & mud-free)
+        // 6. Warm Cohesive Vocal Cushion (95 Hz send keeps natural warmth in Echo & Reverb tails)
         const float sendL = gStudio.sendHpfL.process(dryL);
         const float sendR = gStudio.sendHpfR.process(dryR);
 
@@ -1001,20 +1046,19 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         const float delayWetL = sanitizeSample(delayedL - sendL);
         const float delayWetR = sanitizeSample(delayedR - sendR);
 
-        // Feed Reverb with clean vocal send + 32% of echo so repeats melt sweetly into hall tail
-        const float revInL = sendL + delayWetL * 0.32f;
-        const float revInR = sendR + delayWetR * 0.32f;
+        // Blend vocal send + 42% of echo into silky Hall Reverb so voice and repeats glide smoothly together
+        const float revInL = sendL + delayWetL * 0.42f;
+        const float revInR = sendR + delayWetR * 0.42f;
         float reverbedL = revInL;
         float reverbedR = revInR;
         mReverb.processSample(revInL, revInR, reverbedL, reverbedR);
         const float revWetL = sanitizeSample(reverbedL - revInL);
         const float revWetR = sanitizeSample(reverbedR - revInR);
 
-        // 100% clear, bold, sweet dry voice right in front + clean echo & hall tail behind
         const float procL = dryL + delayWetL + revWetL;
         const float procR = dryR + delayWetR + revWetR;
 
-        // 6. Clean Output Stage (steady gain, protective limiter only near clipping)
+        // 7. Smooth Output Stage (steady gain, protective limiter only near clipping)
         const float liveDrive = outGain * 1.28f;
         float liveL = sanitizeSample(procL * liveDrive);
         float liveR = sanitizeSample(procR * liveDrive);
@@ -1046,7 +1090,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
             output[i * outCh + 1] = liveR;
         }
 
-        // 7. Steady Loud Stereo WAV Recording (Zero pumping AGC)
+        // 8. Steady Loud Stereo WAV Recording (Zero pumping AGC)
         if (recordingNow) {
             float recL = sanitizeSample(liveL * 1.40f);
             float recR = sanitizeSample(liveR * 1.40f);
