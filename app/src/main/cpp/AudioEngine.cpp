@@ -74,11 +74,11 @@ inline float softKneeClip(float x, float thresh, float ceiling) {
     return (x >= 0.0f) ? out : -out;
 }
 
-// Subtle musical console warmth: adds velvety harmonic glow without fuzz or mud
+// Subtle musical console warmth: adds velvety harmonic glow without fuzz or sibilance grit
 inline float studioConsoleWarmth(float x) {
     x = sanitizeSample(x);
     const float x2 = std::min(1.0f, x * x);
-    return x * (1.0f + 0.032f * (1.0f - x2));
+    return x * (1.0f + 0.030f * (1.0f - x2));
 }
 
 // Clean 2nd-order Biquad Filter (HPF, LPF, Peaking EQ)
@@ -200,12 +200,11 @@ struct InputRingBuffer {
     }
 };
 
-// Signature Studio Naat Console Chain (Open, Balanced, Warm, Alive & Zero Pumping):
-// - Zero noise gate, zero de-esser, zero dynamic pumping (preserves 100% vocal life & emotion!)
-// - Transparent 78 Hz HPF + surgical 50/100 Hz AC hum notches
-// - Classic studio 4-band shaping: 165 Hz warm authority, 370 Hz de-box openness,
-//   2.85 kHz soulful clarity, subtle 4.2 kHz whistle guard, 7.8 kHz silk air + 11.2 kHz smooth roll-off
-// - Musical downward-only LA-2A optical cushion (strictly 1.0x in silence -> steady floor!)
+// Signature Studio Naat Console Chain (Smooth "Seen/Sheen" Fix — ZERO De-Esser, ZERO Pumping):
+// - Keeps the exact rich warmth, openness, and clarity of the Signature Studio sound
+// - Replaces the 7.8 kHz boost with a static 6.8 kHz silk dip (-2.4 dB) + smooth 9.8 kHz roll-off
+//   so "seen / sheen / se" sounds natural and silky without ever ducking or muffling the voice
+// - 4.8 kHz LPF on the Echo/Reverb send stops sibilance splash inside delay & hall tails
 struct SignatureStudioChain {
     InputRingBuffer inputFifo;
 
@@ -214,15 +213,15 @@ struct SignatureStudioChain {
     CleanBiquad hum50L, hum50R;
     CleanBiquad hum100L, hum100R;
 
-    // 2. Classic Studio Vocal Console EQ
-    CleanBiquad chestWarmL, chestWarmR;       // +1.8 dB @ 165 Hz (natural chest richness, zero mud)
-    CleanBiquad boxCleanL, boxCleanR;         // -2.2 dB @ 370 Hz (clears dynamic mic cardboard fog!)
-    CleanBiquad presenceL, presenceR;         // +1.8 dB @ 2.85 kHz (sweet, crisp Urdu/Hindi diction)
-    CleanBiquad whistleGuardL, whistleGuardR; // -1.0 dB @ 4.2 kHz (gentle live speaker safety)
-    CleanBiquad silkAirL, silkAirR;           // +0.9 dB @ 7.8 kHz (expensive condenser breath/sheen)
-    CleanBiquad topLpfL, topLpfR;             // 11.2 kHz smooth roll-off (trims ultrasonic hiss only)
+    // 2. Classic Studio Vocal Console EQ (Sibilance-Safe)
+    CleanBiquad chestWarmL, chestWarmR;       // +1.8 dB @ 165 Hz (natural chest richness)
+    CleanBiquad boxCleanL, boxCleanR;         // -2.2 dB @ 370 Hz (clears dynamic mic fog)
+    CleanBiquad presenceL, presenceR;         // +1.7 dB @ 2.75 kHz (focused clarity away from "s/sh")
+    CleanBiquad whistleGuardL, whistleGuardR; // -1.1 dB @ 4.2 kHz (live speaker whistle safety)
+    CleanBiquad sibSmoothL, sibSmoothR;       // -2.4 dB @ 6.8 kHz (static "seen/sheen" silk smoother)
+    CleanBiquad topLpfL, topLpfR;             // 9.8 kHz smooth roll-off (keeps top velvety & hiss-free)
 
-    // 3. Open & Clean Effect Send (130 Hz HPF + 7.8 kHz LPF: lets echo & reverb breathe sweetly)
+    // 3. Sibilance-Free Effect Send (135 Hz HPF + 4.8 kHz LPF: zero "sss" splash in Echo & Reverb!)
     CleanBiquad sendHpfL, sendHpfR;
     CleanBiquad sendLpfL, sendLpfR;
 
@@ -240,7 +239,7 @@ struct SignatureStudioChain {
     void configureMicMode(bool isTk600) {
         const float sr = std::max(sampleRate, 8000.0f);
 
-        // Smooth 2nd-order 78 Hz HPF (natural phase, removes low-end rumble without thinning voice)
+        // Smooth 2nd-order 78 Hz HPF
         subHpfL.setHighPass(sr, 78.0f, 0.7071f);
         subHpfR.setHighPass(sr, 78.0f, 0.7071f);
 
@@ -250,35 +249,37 @@ struct SignatureStudioChain {
         hum100L.setPeakingEq(sr, 100.0f, 12.0f, isTk600 ? -5.0f : -2.5f);
         hum100R.setPeakingEq(sr, 100.0f, 12.0f, isTk600 ? -5.0f : -2.5f);
 
-        // Balanced chest warmth (full & rich, never muddy or booming)
+        // Balanced chest warmth
         chestWarmL.setPeakingEq(sr, 165.0f, 0.72f, isTk600 ? 1.8f : 1.2f);
         chestWarmR.setPeakingEq(sr, 165.0f, 0.72f, isTk600 ? 1.8f : 1.2f);
 
-        // Studio de-box dip: removes cheap dynamic-mic fog so voice sounds open & expensive
+        // Studio de-box dip
         boxCleanL.setPeakingEq(sr, 370.0f, 1.15f, isTk600 ? -2.2f : -1.3f);
         boxCleanR.setPeakingEq(sr, 370.0f, 1.15f, isTk600 ? -2.2f : -1.3f);
 
-        // Soulful presence & crystal-clear diction right in the sweet spot
-        presenceL.setPeakingEq(sr, 2850.0f, 0.85f, isTk600 ? 1.8f : 1.2f);
-        presenceR.setPeakingEq(sr, 2850.0f, 0.85f, isTk600 ? 1.8f : 1.2f);
+        // Focused vocal clarity (tighter Q=1.10 keeps clarity rich without bleeding into 6-7 kHz sibilance)
+        presenceL.setPeakingEq(sr, 2750.0f, 1.10f, isTk600 ? 1.7f : 1.1f);
+        presenceR.setPeakingEq(sr, 2750.0f, 1.10f, isTk600 ? 1.7f : 1.1f);
 
-        // Subtle live PA whistle control without dulling clarity
-        whistleGuardL.setPeakingEq(sr, 4200.0f, 1.80f, isTk600 ? -1.0f : -0.5f);
-        whistleGuardR.setPeakingEq(sr, 4200.0f, 1.80f, isTk600 ? -1.0f : -0.5f);
+        // Subtle live PA whistle control
+        whistleGuardL.setPeakingEq(sr, 4200.0f, 1.80f, isTk600 ? -1.1f : -0.6f);
+        whistleGuardR.setPeakingEq(sr, 4200.0f, 1.80f, isTk600 ? -1.1f : -0.6f);
 
-        // Subtle studio air sheen + smooth ultrasonic hiss roll-off (keeps vocal alive & silky!)
-        silkAirL.setPeakingEq(sr, 7800.0f, 0.95f, isTk600 ? 0.9f : 0.6f);
-        silkAirR.setPeakingEq(sr, 7800.0f, 0.95f, isTk600 ? 0.9f : 0.6f);
+        // Static "seen / sheen / se" silk smoother (NO dynamic de-esser -> zero ducking or lisping!)
+        sibSmoothL.setPeakingEq(sr, 6800.0f, 1.35f, isTk600 ? -2.4f : -1.5f);
+        sibSmoothR.setPeakingEq(sr, 6800.0f, 1.35f, isTk600 ? -2.4f : -1.5f);
 
-        const float topHz = isTk600 ? 11200.0f : 13500.0f;
+        // Smooth top roll-off rounds off sharp "s/sh" overtones & circuit hiss
+        const float topHz = isTk600 ? 9800.0f : 11800.0f;
         topLpfL.setLowPass(sr, topHz, 0.7071f);
         topLpfR.setLowPass(sr, topHz, 0.7071f);
 
-        // Open, clean send for Delay & Reverb (no mud, no ultrasonic hiss, full musical sheen)
-        sendHpfL.setHighPass(sr, 130.0f, 0.7071f);
-        sendHpfR.setHighPass(sr, 130.0f, 0.7071f);
-        sendLpfL.setLowPass(sr, 7800.0f, 0.7071f);
-        sendLpfR.setLowPass(sr, 7800.0f, 0.7071f);
+        // Abbey-Road style 4.8 kHz effect send LPF:
+        // Stops harsh "seen / sheen" splash from repeating in Echo & Hall Reverb!
+        sendHpfL.setHighPass(sr, 135.0f, 0.7071f);
+        sendHpfR.setHighPass(sr, 135.0f, 0.7071f);
+        sendLpfL.setLowPass(sr, 4800.0f, 0.7071f);
+        sendLpfR.setLowPass(sr, 4800.0f, 0.7071f);
 
         lastTk600Mode = isTk600;
     }
@@ -293,7 +294,7 @@ struct SignatureStudioChain {
         boxCleanL.reset(); boxCleanR.reset();
         presenceL.reset(); presenceR.reset();
         whistleGuardL.reset(); whistleGuardR.reset();
-        silkAirL.reset(); silkAirR.reset();
+        sibSmoothL.reset(); sibSmoothR.reset();
         topLpfL.reset(); topLpfR.reset();
         sendHpfL.reset(); sendHpfR.reset();
         sendLpfL.reset(); sendLpfR.reset();
@@ -505,7 +506,7 @@ bool AudioEngine::openStreamsLocked() {
         return false;
     }
 
-    LOGI("DDM Signature Studio Naat Engine Started | Rate=%d Hz | Burst=%d",
+    LOGI("DDM Signature Studio Engine (Smooth Sibilance) Started | Rate=%d Hz | Burst=%d",
          actualRate, burstFrames);
     return true;
 }
@@ -930,13 +931,13 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
     const float softBoost = mSoftVoiceBoost.load(std::memory_order_relaxed);
     const float linearBoostGain = 1.0f + softBoost * 0.36f;
 
-    // User's 3-Band Vocal EQ (natural scaling so presets stay balanced & clean)
+    // User's 3-Band Vocal EQ (high-band kept gentle so presets never re-sharpen 7.5 kHz sibilance!)
     VocalEqParams eqParams;
     eqParams.enabled = mEqEnabled.load(std::memory_order_relaxed);
     eqParams.lowGainDb = std::clamp(mEqLowGainDb.load(std::memory_order_relaxed) * 0.80f, -10.0f, 8.0f);
     eqParams.midFreqHz = mEqMidFreqHz.load(std::memory_order_relaxed);
     eqParams.midGainDb = std::clamp(mEqMidGainDb.load(std::memory_order_relaxed) * 0.70f, -10.0f, 6.0f);
-    eqParams.highGainDb = std::clamp(mEqHighGainDb.load(std::memory_order_relaxed) * 0.50f, -10.0f, 4.5f);
+    eqParams.highGainDb = std::clamp(mEqHighGainDb.load(std::memory_order_relaxed) * 0.30f, -12.0f, 2.5f);
     mVocalChain.setEqParams(eqParams);
 
     // Smooth protective vocal compressor (controlled makeup keeps noise floor calm)
@@ -1022,7 +1023,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         const float inGain = mInputGainSmoother.process() * gStudio.preampGainSmooth * linearBoostGain;
         const float outGain = mOutputGainSmoother.process();
 
-        // 2. Clean Steady Preamp (generous headroom, zero harshness)
+        // 2. Clean Steady Preamp
         inL = softKneeClip(inL * inGain, 0.88f, 0.97f);
         inR = softKneeClip(inR * inGain, 0.88f, 0.97f);
 
@@ -1030,16 +1031,16 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         inL = gStudio.hum100L.process(gStudio.hum50L.process(gStudio.subHpfL.process(inL)));
         inR = gStudio.hum100R.process(gStudio.hum50R.process(gStudio.subHpfR.process(inR)));
 
-        // 4. Signature Studio Console Sculpting:
-        //    165 Hz Warmth -> 370 Hz De-Box -> 2.85 kHz Clarity -> 4.2 kHz Whistle Guard -> 7.8 kHz Silk Air -> 11.2 kHz LPF
+        // 4. Signature Studio Console Sculpting (Smooth "Seen/Sheen" Fix):
+        //    165 Hz Warmth -> 370 Hz De-Box -> 2.75 kHz Clarity -> 4.2 kHz Guard -> 6.8 kHz Silk Dip -> 9.8 kHz LPF
         inL = gStudio.boxCleanL.process(gStudio.chestWarmL.process(inL));
         inR = gStudio.boxCleanR.process(gStudio.chestWarmR.process(inR));
 
         inL = gStudio.whistleGuardL.process(gStudio.presenceL.process(inL));
         inR = gStudio.whistleGuardR.process(gStudio.presenceR.process(inR));
 
-        inL = gStudio.topLpfL.process(gStudio.silkAirL.process(inL));
-        inR = gStudio.topLpfR.process(gStudio.silkAirR.process(inR));
+        inL = gStudio.topLpfL.process(gStudio.sibSmoothL.process(inL));
+        inR = gStudio.topLpfR.process(gStudio.sibSmoothR.process(inR));
 
         // 5. Musical Downward-Only LA-2A Optical Silk Cushion + Analog Console Warmth
         gStudio.applyOptoSilk(inL, inR);
@@ -1057,7 +1058,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
             mVocalChain.processSample(dryL, dryR, dryL, dryR);
         }
 
-        // 7. Open, Musical Delay & Reverb Send (130 Hz HPF + 7.8 kHz LPF)
+        // 7. Sibilance-Free Delay & Reverb Send (135 Hz HPF + 4.8 kHz LPF)
         const float sendL = gStudio.sendLpfL.process(gStudio.sendHpfL.process(dryL));
         const float sendR = gStudio.sendLpfR.process(gStudio.sendHpfR.process(dryR));
 
@@ -1067,7 +1068,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         const float delayWetL = sanitizeSample(delayedL - sendL);
         const float delayWetR = sanitizeSample(delayedR - sendR);
 
-        // Parallel Studio Bus: Voice upfront, crisp L <-> R Ping-Pong + silky Lexicon-style Hall wrapping both
+        // Parallel Studio Bus: Voice upfront, crisp L <-> R Ping-Pong + silky Hall without "s/sh" splash
         const float revInL = sendL + delayWetL * 0.28f;
         const float revInR = sendR + delayWetR * 0.28f;
         float reverbedL = revInL;
@@ -1079,7 +1080,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         const float procL = dryL + delayWetL + revWetL;
         const float procR = dryR + delayWetR + revWetR;
 
-        // 8. Clean Steady Output Stage (zero ear fatigue, protective limiter only near clipping)
+        // 8. Clean Steady Output Stage
         const float liveDrive = outGain * 1.25f;
         float liveL = sanitizeSample(procL * liveDrive);
         float liveR = sanitizeSample(procR * liveDrive);
@@ -1111,7 +1112,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
             output[i * outCh + 1] = liveR;
         }
 
-        // 9. Steady Loud & Open Stereo WAV Recording (Zero pumping AGC)
+        // 9. Steady Loud & Open Stereo WAV Recording
         if (recordingNow) {
             float recL = sanitizeSample(liveL * 1.38f);
             float recR = sanitizeSample(liveR * 1.38f);
