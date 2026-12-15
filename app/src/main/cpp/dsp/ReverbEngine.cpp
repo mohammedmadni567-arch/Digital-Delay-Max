@@ -22,56 +22,8 @@ inline float sanitize(float x) {
     return x;
 }
 
-// Clean 2nd-order Biquad Filter for open, non-boxy studio reverb conditioning
-struct ReverbBiquad {
-    float b0 = 1.0f, b1 = 0.0f, b2 = 0.0f;
-    float a1 = 0.0f, a2 = 0.0f;
-    float z1 = 0.0f, z2 = 0.0f;
-
-    void reset() {
-        z1 = 0.0f;
-        z2 = 0.0f;
-    }
-
-    void setPeaking(float sampleRate, float freqHz, float q, float gainDb) {
-        const float sr = std::max(sampleRate, 8000.0f);
-        const float A = std::pow(10.0f, gainDb / 40.0f);
-        const float w0 = kTwoPi * std::clamp(freqHz, 60.0f, sr * 0.42f) / sr;
-        const float cosW = std::cos(w0);
-        const float alpha = std::sin(w0) / (2.0f * std::max(0.2f, q));
-
-        const float a0 = 1.0f + alpha / A;
-        b0 = (1.0f + alpha * A) / a0;
-        b1 = (-2.0f * cosW) / a0;
-        b2 = (1.0f - alpha * A) / a0;
-        a1 = (-2.0f * cosW) / a0;
-        a2 = (1.0f - alpha / A) / a0;
-    }
-
-    void setLowPass(float sampleRate, float freqHz, float q = 0.7071f) {
-        const float sr = std::max(sampleRate, 8000.0f);
-        const float w0 = kTwoPi * std::clamp(freqHz, 80.0f, sr * 0.44f) / sr;
-        const float cosW = std::cos(w0);
-        const float alpha = std::sin(w0) / (2.0f * std::max(0.2f, q));
-        const float a0 = 1.0f + alpha;
-
-        b0 = ((1.0f - cosW) * 0.5f) / a0;
-        b1 = (1.0f - cosW) / a0;
-        b2 = ((1.0f - cosW) * 0.5f) / a0;
-        a1 = (-2.0f * cosW) / a0;
-        a2 = (1.0f - alpha) / a0;
-    }
-
-    inline float process(float x) {
-        const float y = b0 * x + z1;
-        z1 = b1 * x - a1 * y + z2;
-        z2 = b2 * x - a2 * y;
-        return sanitize(y);
-    }
-};
-
-// Unit-magnitude Schroeder Allpass Diffuser (smears transients smoothly before tank entry)
-struct InputDiffuser {
+// Smooth 1st-order allpass diffuser (builds dense hardware-mixer hall bloom with zero metallic ping)
+struct MixerDiffuser {
     std::vector<float> buf;
     int idx = 0;
     float g = 0.58f;
@@ -99,21 +51,82 @@ struct InputDiffuser {
     }
 };
 
-// Pitch-Stable Modulated FDN Delay Line (zero metallic ringing on long held Naat notes)
-struct ModulatedTankLine {
+// Authentic Hardware Mixer Early Reflections (Dynacord / Yamaha SPX spatial realism)
+struct MixerEarlyReflections {
+    std::vector<float> buf;
+    int writeIdx = 0;
+    int tapsL[4] = { 380, 740, 1160, 1680 };
+    int tapsR[4] = { 490, 910, 1390, 1920 };
+
+    void prepare(float sampleRate) {
+        const float sr = std::max(sampleRate, 8000.0f);
+        const float ms = sr / 1000.0f;
+
+        // Prime-spaced stereo hall reflections (8ms - 41ms)
+        tapsL[0] = std::max(8, static_cast<int>(std::round(8.3f * ms)));
+        tapsL[1] = std::max(16, static_cast<int>(std::round(15.7f * ms)));
+        tapsL[2] = std::max(24, static_cast<int>(std::round(24.9f * ms)));
+        tapsL[3] = std::max(32, static_cast<int>(std::round(35.3f * ms)));
+
+        tapsR[0] = std::max(8, static_cast<int>(std::round(10.7f * ms)));
+        tapsR[1] = std::max(16, static_cast<int>(std::round(19.1f * ms)));
+        tapsR[2] = std::max(24, static_cast<int>(std::round(29.3f * ms)));
+        tapsR[3] = std::max(32, static_cast<int>(std::round(40.9f * ms)));
+
+        const int sz = tapsR[3] + 16;
+        buf.assign(sz, 0.0f);
+        writeIdx = 0;
+    }
+
+    void clear() {
+        std::fill(buf.begin(), buf.end(), 0.0f);
+        writeIdx = 0;
+    }
+
+    inline void process(float monoIn, float& erL, float& erR) {
+        const int sz = static_cast<int>(buf.size());
+        if (sz <= 16) {
+            erL = 0.0f;
+            erR = 0.0f;
+            return;
+        }
+
+        buf[writeIdx] = sanitize(monoIn);
+
+        constexpr float kWeights[4] = { 0.42f, -0.33f, 0.25f, -0.18f };
+        float sumL = 0.0f;
+        float sumR = 0.0f;
+        for (int i = 0; i < 4; ++i) {
+            int idxL = writeIdx - tapsL[i];
+            if (idxL < 0) idxL += sz;
+            int idxR = writeIdx - tapsR[i];
+            if (idxR < 0) idxR += sz;
+
+            sumL += buf[idxL] * kWeights[i];
+            sumR += buf[idxR] * kWeights[i];
+        }
+
+        if (++writeIdx >= sz) writeIdx = 0;
+        erL = sanitize(sumL * 0.45f);
+        erR = sanitize(sumR * 0.45f);
+    }
+};
+
+// Pitch-Stable Modulated FDN Tank Line (smooth hardware hall tail, zero ringing on sustained notes)
+struct MixerTankLine {
     std::vector<float> buf;
     int writeIdx = 0;
     float baseDelay = 1200.0f;
     float lfoPhase = 0.0f;
     float lfoInc = 0.0f;
-    float lfoDepth = 6.0f;
+    float lfoDepth = 5.0f;
     float dampState = 0.0f;
     float dcState = 0.0f;
 
     void prepare(float sampleRate, int baseSamples48k, float lfoHz, float depthSamples48k, float initPhase) {
         const float scale = std::max(sampleRate, 8000.0f) / 48000.0f;
         const int base = std::max(32, static_cast<int>(std::round(baseSamples48k * scale)));
-        lfoDepth = std::clamp(depthSamples48k * scale, 1.5f, 12.0f);
+        lfoDepth = std::clamp(depthSamples48k * scale, 1.5f, 10.0f);
         const int totalSize = base + static_cast<int>(std::ceil(lfoDepth)) + 16;
 
         buf.assign(totalSize, 0.0f);
@@ -153,7 +166,7 @@ struct ModulatedTankLine {
 
         const float raw = buf[i0] * (1.0f - frac) + buf[i1] * frac;
 
-        // Natural air absorption + per-line 45 Hz DC guard
+        // Smooth acoustic air damping + 45 Hz DC guard
         dampState += dampCoeff * (raw - dampState);
         dcState += dcCoeff * (dampState - dcState);
         return sanitize(dampState - dcState);
@@ -167,23 +180,23 @@ struct ModulatedTankLine {
     }
 };
 
-// Signature Lexicon-Style Studio Hall / Plate / Room Reverb:
-// - 4-stage prime input diffusion eliminates flutter & metallic splash
-// - 8-channel unitary Householder FDN with gentle slow modulation -> lush, liquid decay
-// - Open, breathable tail: 480 Hz de-box dip + 4.1 kHz whistle guard + 7.8 kHz silky top
-struct SignatureStudioReverbCore {
+// Pure Live PA Mixer Reverb Engine (Dynacord PowerMate / Yamaha SPX Inspired):
+// - Zero artificial EQ bumps or weird coloring
+// - Crisp stereo Early Reflections + 4-stage Input Diffusion + 8-Channel Modulated Householder FDN
+// - Open, crystal-clear top end (10.5 kHz Hall / 12.0 kHz Plate / 8.5 kHz Room) so "seen" & melodies shine!
+struct LivePaMixerReverbCore {
     static constexpr int kNumDiff = 4;
     static constexpr int kNumLines = 8;
 
-    InputDiffuser diff[kNumDiff];
-    ModulatedTankLine lines[kNumLines];
-
-    ReverbBiquad deBoxL, deBoxR;
-    ReverbBiquad whistleGuardL, whistleGuardR;
-    ReverbBiquad silkTopL, silkTopR;
+    MixerEarlyReflections earlyRef;
+    MixerDiffuser diff[kNumDiff];
+    MixerTankLine lines[kNumLines];
 
     float sampleRate = 48000.0f;
     float dcCoeff = 0.0058f;
+    float outLpL = 0.0f;
+    float outLpR = 0.0f;
+    float outLpCoeff = 0.72f;
     int32_t lastMode = -1;
 
     void prepare(float sr, int32_t initialMode) {
@@ -191,40 +204,32 @@ struct SignatureStudioReverbCore {
         const float scale = sampleRate / 48000.0f;
         dcCoeff = 1.0f - std::exp(-kTwoPi * 45.0f / sampleRate);
 
-        // Mutually prime diffuser lengths create dense, velvety studio early buildup
+        earlyRef.prepare(sampleRate);
+
+        // Mutually prime diffuser lengths create dense, silky mixer decay
         constexpr int kDiffLengths48k[kNumDiff] = { 149, 211, 317, 439 };
-        constexpr float kDiffGains[kNumDiff] = { 0.62f, 0.59f, 0.56f, 0.53f };
+        constexpr float kDiffGains[kNumDiff] = { 0.62f, 0.59f, 0.56f, 0.52f };
         for (int i = 0; i < kNumDiff; ++i) {
             diff[i].resize(static_cast<int>(std::round(kDiffLengths48k[i] * scale)), kDiffGains[i]);
         }
 
-        // Mutually prime FDN tank lengths + subtle slow LFOs (lush Lexicon-style chorusless glide)
+        // Prime-length FDN tank lines with subtle, pitch-pure LFOs
         constexpr int kLineLengths48k[kNumLines] = {
             1153, 1361, 1571, 1789, 2029, 2287, 2557, 2851
         };
         constexpr float kLfoRatesHz[kNumLines] = {
-            0.33f, 0.39f, 0.47f, 0.53f, 0.61f, 0.67f, 0.37f, 0.49f
+            0.31f, 0.37f, 0.43f, 0.51f, 0.57f, 0.63f, 0.35f, 0.47f
         };
         constexpr float kLfoDepths48k[kNumLines] = {
-            5.2f, 6.4f, 5.8f, 7.2f, 6.6f, 7.8f, 6.0f, 7.0f
+            4.5f, 5.5f, 5.0f, 6.2f, 5.6f, 6.8f, 5.2f, 6.0f
         };
         for (int i = 0; i < kNumLines; ++i) {
             const float phase = (kTwoPi * static_cast<float>(i)) / static_cast<float>(kNumLines);
             lines[i].prepare(sampleRate, kLineLengths48k[i], kLfoRatesHz[i], kLfoDepths48k[i], phase);
         }
 
-        deBoxL.reset(); deBoxR.reset();
-        whistleGuardL.reset(); whistleGuardR.reset();
-        silkTopL.reset(); silkTopR.reset();
-
-        // Clears boxy room fog (-1.2 dB @ 480 Hz) so hall feels huge & effortless
-        deBoxL.setPeaking(sampleRate, 480.0f, 0.90f, -1.2f);
-        deBoxR.setPeaking(sampleRate, 480.0f, 0.90f, -1.2f);
-
-        // Gentle live PA safety (-1.0 dB @ 4.1 kHz) without dulling studio sheen
-        whistleGuardL.setPeaking(sampleRate, 4100.0f, 1.60f, -1.0f);
-        whistleGuardR.setPeaking(sampleRate, 4100.0f, 1.60f, -1.0f);
-
+        outLpL = 0.0f;
+        outLpR = 0.0f;
         lastMode = -1;
         updateMode(initialMode);
     }
@@ -233,47 +238,57 @@ struct SignatureStudioReverbCore {
         if (mode == lastMode) return;
         lastMode = mode;
 
-        float topHz = 7800.0f; // 0 = Hall (open, silky, breathable vocal bloom)
+        // Open, clear hardware mixer top-end (never muffled!)
+        float topHz = 10500.0f; // 0 = HALL (classic Dynacord / Yamaha bright warm Vocal Hall)
         if (mode == 1) {
-            topHz = 9000.0f;   // 1 = Plate (crystalline studio shimmer)
+            topHz = 12000.0f;   // 1 = PLATE (crystal-clear bright studio plate)
         } else if (mode == 2) {
-            topHz = 6500.0f;   // 2 = Room (warm, natural studio room)
+            topHz = 8500.0f;    // 2 = ROOM (natural warm acoustic room)
         }
-        silkTopL.setLowPass(sampleRate, topHz, 0.7071f);
-        silkTopR.setLowPass(sampleRate, topHz, 0.7071f);
+        topHz = std::clamp(topHz, 2000.0f, sampleRate * 0.42f);
+        outLpCoeff = 1.0f - std::exp(-kTwoPi * topHz / sampleRate);
     }
 
     void clear() {
+        earlyRef.clear();
         for (int i = 0; i < kNumDiff; ++i) diff[i].clear();
         for (int i = 0; i < kNumLines; ++i) lines[i].clear();
-        deBoxL.reset(); deBoxR.reset();
-        whistleGuardL.reset(); whistleGuardR.reset();
-        silkTopL.reset(); silkTopR.reset();
+        outLpL = 0.0f;
+        outLpR = 0.0f;
     }
 
     inline void process(float monoIn, int32_t mode, float roomSize, float damping, float& wetL, float& wetR) {
-        // 1. 4-Stage Smooth Input Diffusion
+        // 1. Live Mixer Stereo Early Reflections (gives immediate open hall presence)
+        float erL = 0.0f;
+        float erR = 0.0f;
+        earlyRef.process(monoIn, erL, erR);
+
+        // 2. 4-Stage Smooth Input Diffusion into Late Tank
         float diffused = monoIn;
         for (int i = 0; i < kNumDiff; ++i) {
             diffused = diff[i].process(diffused);
         }
 
-        // 2. Mode-calibrated feedback & natural air absorption
-        float feedback = 0.65f + roomSize * 0.24f;
-        float dampHz = 8200.0f - damping * 4800.0f;
-        if (mode == 1) { // Plate (dense, bright, smooth studio sheen)
-            feedback = 0.61f + roomSize * 0.25f;
-            dampHz = 9400.0f - damping * 4800.0f;
-        } else if (mode == 2) { // Room (intimate, natural acoustic cushion)
-            feedback = 0.49f + roomSize * 0.25f;
-            dampHz = 6800.0f - damping * 4000.0f;
+        // 3. Hardware Mixer Decay & Air-Damping Calibration
+        float feedback = 0.66f + roomSize * 0.24f;
+        float dampHz = 10200.0f - damping * 5600.0f;
+        float erBlend = 0.22f;
+
+        if (mode == 1) { // PLATE — dense, sparkling, crystal-clear
+            feedback = 0.62f + roomSize * 0.25f;
+            dampHz = 11800.0f - damping * 5200.0f;
+            erBlend = 0.14f;
+        } else if (mode == 2) { // ROOM — natural close-space hall feel
+            feedback = 0.50f + roomSize * 0.26f;
+            dampHz = 8400.0f - damping * 4600.0f;
+            erBlend = 0.34f;
         }
 
-        feedback = std::clamp(feedback, 0.25f, 0.89f);
-        dampHz = std::clamp(dampHz, 2000.0f, sampleRate * 0.38f);
+        feedback = std::clamp(feedback, 0.25f, 0.90f);
+        dampHz = std::clamp(dampHz, 2200.0f, sampleRate * 0.41f);
         const float dampCoeff = 1.0f - std::exp(-kTwoPi * dampHz / sampleRate);
 
-        // 3. Read all 8 modulated FDN lines
+        // 4. Read 8 Modulated FDN Lines
         float y[kNumLines];
         float sum = 0.0f;
         for (int i = 0; i < kNumLines; ++i) {
@@ -281,7 +296,7 @@ struct SignatureStudioReverbCore {
             sum += y[i];
         }
 
-        // 4. Unitary Householder Feedback Matrix (H = I - 0.25 * 1*1^T)
+        // 5. Unitary Householder Feedback Matrix (H = I - 0.25 * 1*1^T)
         const float house = sum * 0.25f;
         constexpr float kInWeights[kNumLines] = {
             0.38f, -0.34f, 0.32f, -0.38f, 0.34f, -0.32f, 0.36f, -0.34f
@@ -291,19 +306,22 @@ struct SignatureStudioReverbCore {
             lines[i].write(fb);
         }
 
-        // 5. Decorrelated wide stereo output taps + Clean Studio Tail Conditioning
-        float outL = (y[0] - y[2] + y[4] - y[6]) * 0.43f;
-        float outR = (y[1] - y[3] + y[5] - y[7]) * 0.43f;
+        // 6. Wide Decorrelated Late Tail + Early Reflections + Gentle Open Top Polish
+        const float lateL = (y[0] - y[2] + y[4] - y[6]) * 0.44f;
+        const float lateR = (y[1] - y[3] + y[5] - y[7]) * 0.44f;
 
-        outL = silkTopL.process(whistleGuardL.process(deBoxL.process(outL)));
-        outR = silkTopR.process(whistleGuardR.process(deBoxR.process(outR)));
+        const float rawOutL = lateL + erL * erBlend;
+        const float rawOutR = lateR + erR * erBlend;
 
-        wetL = sanitize(outL);
-        wetR = sanitize(outR);
+        outLpL += outLpCoeff * (rawOutL - outLpL);
+        outLpR += outLpCoeff * (rawOutR - outLpR);
+
+        wetL = sanitize(outLpL);
+        wetR = sanitize(outLpR);
     }
 };
 
-SignatureStudioReverbCore gStudioRev;
+LivePaMixerReverbCore gPaRev;
 } // namespace
 
 void ReverbEngine::prepare(float sampleRate) {
@@ -328,11 +346,11 @@ void ReverbEngine::prepare(float sampleRate) {
     mPreDelayWriteIdx = 0;
 
     mSmoothCoeff = 1.0f - std::exp(-1.0f / (0.020f * mSampleRate));
-    // Clean 145 Hz low-cut keeps the warm 165 Hz lead vocal crystal clear upfront
-    const float cleanLowCut = std::clamp(mParams.lowCutHz, 145.0f, 600.0f);
+    // Clean 140 Hz low-cut keeps the warm dry vocal completely clear upfront
+    const float cleanLowCut = std::clamp(mParams.lowCutHz, 140.0f, 600.0f);
     mLowCutCoeff = 1.0f - std::exp(-kTwoPi * cleanLowCut / mSampleRate);
 
-    gStudioRev.prepare(mSampleRate, mParams.mode);
+    gPaRev.prepare(mSampleRate, mParams.mode);
 
     mTargetPreDelaySamples = std::clamp(
         (mParams.preDelayMs / 1000.0f) * mSampleRate,
@@ -358,7 +376,7 @@ void ReverbEngine::clear() {
     }
     std::fill(mPreDelayBuf.begin(), mPreDelayBuf.end(), 0.0f);
     mLowCutState = 0.0f;
-    gStudioRev.clear();
+    gPaRev.clear();
 }
 
 void ReverbEngine::setParams(const ReverbParams& params) {
@@ -375,9 +393,9 @@ void ReverbEngine::setParams(const ReverbParams& params) {
     mTargetPreDelaySamples = std::clamp((mParams.preDelayMs / 1000.0f) * mSampleRate, 0.0f, maxPreDelay);
     mTargetMix = mParams.enabled ? mParams.mix : 0.0f;
 
-    const float cleanLowCut = std::max(mParams.lowCutHz, 145.0f);
+    const float cleanLowCut = std::max(mParams.lowCutHz, 140.0f);
     mLowCutCoeff = 1.0f - std::exp(-kTwoPi * cleanLowCut / mSampleRate);
-    gStudioRev.updateMode(mParams.mode);
+    gPaRev.updateMode(mParams.mode);
 }
 
 void ReverbEngine::processSample(float inL, float inR, float& outL, float& outR) {
@@ -397,12 +415,12 @@ void ReverbEngine::processSample(float inL, float inR, float& outL, float& outR)
         return;
     }
 
-    // Mono sum -> clean 145 Hz low-cut
+    // Mono sum -> clean 140 Hz low-cut
     const float rawMono = sanitize(0.5f * (inL + inR));
     mLowCutState += mLowCutCoeff * (rawMono - mLowCutState);
     const float cleanIn = sanitize(rawMono - mLowCutState);
 
-    // Pre-delay separates crisp vocal articulation from the lush studio hall bloom
+    // Pre-delay keeps the dry voice crisp and real in front before the mixer hall opens up
     mPreDelayBuf[mPreDelayWriteIdx] = cleanIn;
     float readPos = static_cast<float>(mPreDelayWriteIdx) - mCurrentPreDelaySamples;
     while (readPos < 0.0f) readPos += static_cast<float>(preSize);
@@ -417,19 +435,19 @@ void ReverbEngine::processSample(float inL, float inR, float& outL, float& outR)
         mPreDelayWriteIdx = 0;
     }
 
-    // Process through 8-Channel Signature Studio Hall/Plate Reverb
+    // Process through authentic Live PA Mixer Hall/Plate/Room Reverb
     float wetL = 0.0f;
     float wetR = 0.0f;
-    gStudioRev.process(preDelayed, mParams.mode, mParams.roomSize, mParams.damping, wetL, wetR);
+    gPaRev.process(preDelayed, mParams.mode, mParams.roomSize, mParams.damping, wetL, wetR);
 
-    // Wide, lush stereo spread that folds cleanly to mono PA speakers
-    const float safeWidth = std::clamp(mParams.width, 0.0f, 1.28f);
+    // Wide stereo hall image that stays solid and clear on mono speakers too
+    const float safeWidth = std::clamp(mParams.width, 0.0f, 1.30f);
     const float mid = 0.5f * (wetL + wetR);
     const float side = 0.5f * (wetL - wetR) * safeWidth;
     wetL = sanitize(mid + side);
     wetR = sanitize(mid - side);
 
-    const float wetScale = mCurrentMix * 0.92f;
+    const float wetScale = mCurrentMix * 0.94f;
     outL = sanitize(inL + wetL * wetScale);
     outR = sanitize(inR + wetR * wetScale);
 }
