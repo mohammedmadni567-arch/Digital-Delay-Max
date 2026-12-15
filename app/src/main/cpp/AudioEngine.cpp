@@ -195,22 +195,20 @@ struct InputRingBuffer {
     }
 };
 
-// Pure Live-Mixer Channel Strip (ZERO Compressor, ZERO Gate, ZERO De-Esser, ZERO Saturation):
-// - 100% pure, real, natural, melodious voice
-// - Simple musical 3-band mixer EQ:
-//     1) 75 Hz Low-Cut switch (clean bottom)
-//     2) 155 Hz (+2.1 dB) warm fullness ("thodi si moti & surili")
-//     3) 360 Hz (-1.2 dB) clean dynamic mic boxiness gently
-//     4) 5.2 kHz (+1.4 dB) smooth mixer High-Shelf ("thodi si baareeki" & crystal-clear "seen")
-// - Full-bandwidth open Aux send (110 Hz HPF only) so Echo & Mixer Reverb sound completely clear!
+// Pure Live-Mixer Channel Strip (Tight Speaker Bottom + Solid Vocal Grip):
+// - ZERO Compressor, ZERO Gate, ZERO De-Esser, ZERO Saturation
+// - Tight 98 Hz Low-Cut removes speaker boominess ("speaker ka bhaari-pan")
+// - 235 Hz (+1.4 dB) solid vocal body + 1.2 kHz (+1.1 dB) midrange core cures light/hollow reciting feel
+// - Balanced 5.2 kHz (+0.8 dB) High-Shelf keeps "seen" crisp without thinning the voice
+// - 150 Hz Aux Send HPF prevents heavy bass buildup in Reverb & Echo on live speakers
 struct PureMixerStrip {
     InputRingBuffer inputFifo;
 
-    MixerBiquad lowCutL, lowCutR;       // 75 Hz Mixer Low-Cut
-    MixerBiquad lowWarmL, lowWarmR;     // 155 Hz Warm Fullness ("thodi moti")
-    MixerBiquad midCleanL, midCleanR;   // 360 Hz Gentle Openness
-    MixerBiquad highAirL, highAirR;     // 5.2 kHz Smooth Fine Detail ("thodi baareeki & clear seen")
-    MixerBiquad auxHpfL, auxHpfR;       // 110 Hz Clean Aux Send HPF (no muffled LPF!)
+    MixerBiquad lowCutL, lowCutR;       // 98 Hz Tight Speaker Low-Cut
+    MixerBiquad vocalBodyL, vocalBodyR; // 235 Hz Solid Vocal Body (no sub-boom)
+    MixerBiquad midGripL, midGripR;     // 1.2 kHz Vocal Core & Reciting Grip
+    MixerBiquad highAirL, highAirR;     // 5.2 kHz Balanced Fine Detail ("clear seen")
+    MixerBiquad auxHpfL, auxHpfR;       // 150 Hz Clean Aux Send HPF
 
     bool lastTk600Mode = true;
     float preampGainSmooth = 2.0f;
@@ -219,25 +217,25 @@ struct PureMixerStrip {
     void configureMicMode(bool isTk600) {
         const float sr = std::max(sampleRate, 8000.0f);
 
-        // Standard PA mixer 75 Hz Low-Cut
-        lowCutL.setHighPass(sr, 75.0f, 0.7071f);
-        lowCutR.setHighPass(sr, 75.0f, 0.7071f);
+        // Tight 98 Hz Low-Cut removes speaker boom & heavy cabinet mud cleanly
+        lowCutL.setHighPass(sr, 98.0f, 0.7071f);
+        lowCutR.setHighPass(sr, 98.0f, 0.7071f);
 
-        // Natural warm fullness ("thodi si moti aur surili")
-        lowWarmL.setPeakingEq(sr, 155.0f, 0.68f, isTk600 ? 2.1f : 1.3f);
-        lowWarmR.setPeakingEq(sr, 155.0f, 0.68f, isTk600 ? 2.1f : 1.3f);
+        // Solid natural vocal body above the speaker-boom zone (feels full while reciting, clean on speaker)
+        vocalBodyL.setPeakingEq(sr, 235.0f, 0.85f, isTk600 ? 1.4f : 0.9f);
+        vocalBodyR.setPeakingEq(sr, 235.0f, 0.85f, isTk600 ? 1.4f : 0.9f);
 
-        // Light dynamic-mic mud cleanup so voice stays 100% real & open
-        midCleanL.setPeakingEq(sr, 360.0f, 1.05f, isTk600 ? -1.2f : -0.6f);
-        midCleanR.setPeakingEq(sr, 360.0f, 1.05f, isTk600 ? -1.2f : -0.6f);
+        // Midrange vocal core & grip: eliminates thin/hollow ("halka-pan") feeling when reciting
+        midGripL.setPeakingEq(sr, 1200.0f, 0.90f, isTk600 ? 1.1f : 0.7f);
+        midGripR.setPeakingEq(sr, 1200.0f, 0.90f, isTk600 ? 1.1f : 0.7f);
 
-        // Smooth musical Mixer High-Shelf: fine detail ("baareeki") & crisp, natural "seen"
-        highAirL.setHighShelf(sr, 5200.0f, isTk600 ? 1.4f : 0.8f);
-        highAirR.setHighShelf(sr, 5200.0f, isTk600 ? 1.4f : 0.8f);
+        // Balanced Mixer High-Shelf: keeps "seen" crisp without making the voice feel light/thin
+        highAirL.setHighShelf(sr, 5200.0f, isTk600 ? 0.8f : 0.5f);
+        highAirR.setHighShelf(sr, 5200.0f, isTk600 ? 0.8f : 0.5f);
 
-        // Open full-bandwidth Aux Send (only trims sub-bass below 110 Hz so effects stay super clear)
-        auxHpfL.setHighPass(sr, 110.0f, 0.7071f);
-        auxHpfR.setHighPass(sr, 110.0f, 0.7071f);
+        // Clean 150 Hz Aux Send HPF keeps Echo & Reverb tails completely free of speaker bass buildup
+        auxHpfL.setHighPass(sr, 150.0f, 0.7071f);
+        auxHpfR.setHighPass(sr, 150.0f, 0.7071f);
 
         lastTk600Mode = isTk600;
     }
@@ -246,8 +244,8 @@ struct PureMixerStrip {
         sampleRate = std::max(sr, 8000.0f);
         inputFifo.reset();
         lowCutL.reset(); lowCutR.reset();
-        lowWarmL.reset(); lowWarmR.reset();
-        midCleanL.reset(); midCleanR.reset();
+        vocalBodyL.reset(); vocalBodyR.reset();
+        midGripL.reset(); midGripR.reset();
         highAirL.reset(); highAirR.reset();
         auxHpfL.reset(); auxHpfR.reset();
 
@@ -427,7 +425,7 @@ bool AudioEngine::openStreamsLocked() {
         return false;
     }
 
-    LOGI("DDM Pure Live-Mixer Engine (EQ + Echo + Mixer Reverb Only) Started | Rate=%d Hz | Burst=%d",
+    LOGI("DDM Pure Live-Mixer Engine (Tight Speaker + Solid Vocal Grip) Started | Rate=%d Hz | Burst=%d",
          actualRate, burstFrames);
     return true;
 }
@@ -529,7 +527,7 @@ void AudioEngine::setEqHighGain(float db) {
     mEqHighGainDb.store(std::clamp(db, -12.0f, 12.0f), std::memory_order_relaxed);
 }
 
-// Compressor completely bypassed per user request (kept for JNI signature compatibility)
+// Compressor completely bypassed (kept for JNI signature compatibility)
 void AudioEngine::setCompEnabled(bool enabled) {
     (void)enabled;
     mCompEnabled.store(false, std::memory_order_relaxed);
@@ -941,10 +939,10 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         inL = sanitizeSample(inL * inGain);
         inR = sanitizeSample(inR * inGain);
 
-        // 3. Clean Live-Mixer Equalizer ONLY:
-        //    75 Hz Low-Cut -> 155 Hz Warmth -> 360 Hz Clean -> 5.2 kHz Smooth Fine Detail ("clear seen")
-        inL = gMixer.highAirL.process(gMixer.midCleanL.process(gMixer.lowWarmL.process(gMixer.lowCutL.process(inL))));
-        inR = gMixer.highAirR.process(gMixer.midCleanR.process(gMixer.lowWarmR.process(gMixer.lowCutR.process(inR))));
+        // 3. Clean Live-Mixer Equalizer:
+        //    98 Hz Tight Low-Cut -> 235 Hz Solid Body -> 1.2 kHz Reciting Grip -> 5.2 kHz Balanced Detail
+        inL = gMixer.highAirL.process(gMixer.midGripL.process(gMixer.vocalBodyL.process(gMixer.lowCutL.process(inL))));
+        inR = gMixer.highAirR.process(gMixer.midGripR.process(gMixer.vocalBodyR.process(gMixer.lowCutR.process(inR))));
 
         const float rawAbs = std::max(std::fabs(inL), std::fabs(inR));
         localInPeak = std::max(localInPeak, rawAbs);
@@ -957,11 +955,11 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
             mVocalChain.processSample(dryL, dryR, dryL, dryR);
         }
 
-        // 5. Open Full-Bandwidth Aux Send (110 Hz HPF only — Echo & Reverb stay crystal clear!)
+        // 5. Clean Aux Send (150 Hz HPF keeps speaker clean without cutting vocal clarity)
         const float sendL = gMixer.auxHpfL.process(dryL);
         const float sendR = gMixer.auxHpfR.process(dryR);
 
-        // Naat-Khwani Echo (Delay Engine)
+        // Untouched Naat-Khwani Echo (Delay Engine)
         float delayedL = sendL;
         float delayedR = sendR;
         mDualDelay.processSample(sendL, sendR, delayedL, delayedR);
